@@ -1,0 +1,27 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] Find test files containing P1-P4 property tests
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Run the specified vitest command
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+**Property tests P1–P4**
+
+| Id | File | Spec requirement | What fast-check checks |
+|---|---|---|---|
+| P1 | `src/scene/serialize.test.ts` | `export` / R2 | Encodes a randomly generated scene to a share link and decodes it back, asserting the round-trip produces an identical scene. |
+| P2 | `src/terrain/generate.test.ts` | `terrain` / R4 | Calls `generateBase` twice with the same arbitrary seed and preset, asserting both heightmaps are byte-for-byte equal. |
+| P3 | `src/terrain/brush.test.ts` | `terrain` / R7 | Applies an arbitrary sequence of dabs and strokes to a heightmap, asserting every cell stays within [0, 1] throughout. |
+| P4 | `src/materials/blend.test.ts` | `materials` / R2 | Samples `blendWeights` at arbitrary height and slope values, asserting all weights are non-negative and sum to exactly 1. |
+
+**Test run results**
+
+```
+Test Files: 11 passed (11)
+Tests:     126 passed (126)
+```
+
+All 126 tests across 11 files passed. No failures.

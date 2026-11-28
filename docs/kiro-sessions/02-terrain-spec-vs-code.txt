@@ -1,0 +1,280 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] Read terrain requirements
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Read terrain requirements
+[tool] Read terrain tasks
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Read terrain tasks
+[tool] List terrain source files
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List terrain source files
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Sub-agent: general-task-execution
+[tool] status: InProgress
+[tool] List all files under src/terrain
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/terrain
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] List all files under src/terrain
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/terrain
+[tool] List all files under src/terrain
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/terrain
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+All terrain source files exist and are populated. I can now map each task to the relevant files.
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me check what app-wiring exists for tasks in group 6:
+[tool] Sub-agent: general-task-execution
+[tool] status: InProgress
+[tool] List all files under src/app
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/app
+[tool] List all files under src/ui
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/ui
+[tool] Grep for identifiers in src/app and src/main.tsx
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Grep for identifiers in src/app and src/main.tsx
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] List all files under src/app
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/app
+[tool] List all files under src/ui
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files under src/ui
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+Now let me check specifically for `presetViews.ts` and task 2.5 (timing), and also check whether `PRESET_VIEWS` is defined (R2 AC5 requirement):
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me check the app-wiring side for tasks 6.1–6.5, particularly checking `strokeRecorder.ts`, `terrainSync.ts`, and `App.tsx` for the preset camera framing and the brush controls:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+I have enough information now to compile the full picture. Let me also quickly check the `pick.ts` test file and the `appLogic.test.ts` to verify picking tests:
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+Now let me check whether a picking test file exists for task 5.2:
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+I now have everything I need. Here is the full audit:
+
+---
+
+## Task implementation status
+
+| Task | Description | Implemented | File / export | Test file |
+|------|-------------|-------------|---------------|-----------|
+| **1** | Seeded randomness and noise primitives | ✅ | — | — |
+| 1.1 | `prng.ts`: `toSeed`, `mulberry32`, `deriveSeed` | ✅ | `src/terrain/prng.ts` · `toSeed`, `mulberry32`, `deriveSeed`, `randomUnit2` | — (covered indirectly by generate tests) |
+| 1.2 | `noise.ts`: simplex, fBm, ridged, domain warp | ✅ | `src/terrain/noise.ts` · `createSimplex2D`, `fbm`, `ridged`, `erodedFbm` | — |
+| 1.3 | `kit.ts`: per-seed noise channels, coarse fields | ✅ | `src/terrain/kit.ts` · `createNoiseKit` | — |
+| **2** | Presets and generation | ✅ | — | `src/terrain/generate.test.ts` |
+| 2.1 | Five preset recipes in `presets.ts` | ✅ | `src/terrain/presets.ts` · `TERRAIN_PRESETS` | `generate.test.ts` ("labels and describes every preset") |
+| 2.2 | `generateBase(seed, preset)` | ✅ | `src/terrain/generate.ts` · `generateBase` | `generate.test.ts` |
+| 2.3 | Property test **P2** | ✅ | — | `src/terrain/generate.test.ts` |
+| 2.4 | Range test: every value in [0, 1] | ✅ | — | `generate.test.ts` ("returns 256² finite heights…") |
+| 2.5 | Timing: generation under 50 ms | ⚠️ | No dedicated timing test exists; no `performance.now()` benchmark in `generate.test.ts` | — |
+| **3** | Brush | ✅ | — | `src/terrain/brush.test.ts` |
+| 3.1 | `applyDab` raise/lower with falloff, clamping, `DirtyRect` | ✅ | `src/terrain/brush.ts` · `applyDab` | `brush.test.ts` |
+| 3.2 | Smooth mode via summed-area table | ✅ | `src/terrain/brush.ts` · `applyDab` (smooth) | `brush.test.ts` ("smooth pulls a spike…") |
+| 3.3 | `applyStroke`, `dabSpacing`, `unionRect` | ✅ | `src/terrain/brush.ts` · `applyStroke`, `dabSpacing`, `unionRect` | `brush.test.ts` |
+| 3.4 | Property test **P3** | ✅ | — | `src/terrain/brush.test.ts` |
+| 3.5 | Dirty-rect tests | ✅ | — | `brush.test.ts` ("changes only texels inside the returned DirtyRect…") |
+| **4** | Heightfield and replay | ✅ | — | `src/terrain/brush.test.ts`, `src/app/appLogic.test.ts` |
+| 4.1 | `buildHeightmap(terrain)` | ✅ | `src/terrain/heightfield.ts` · `buildHeightmap` | `brush.test.ts` ("applyStroke replays exactly…") |
+| 4.2 | `sampleHeight`, `randomSeed` | ✅ | `src/terrain/heightfield.ts` · `sampleHeight`, `randomSeed` | `pick.test.ts` (sampleHeight); `randomSeed` untested directly |
+| 4.3 | Replay test: live dabs = stroke replay = `buildHeightmap` | ⚠️ | Stroke-replay equality is in `brush.test.ts` ("applyStroke replays exactly…"); the full `buildHeightmap` round-trip (live dabs → `buildHeightmap` → same map) has no dedicated test | `brush.test.ts` (partial) |
+| **5** | Picking | ✅ | — | `src/terrain/pick.test.ts` |
+| 5.1 | `pickTerrain`: BB clip, march, bisection | ✅ | `src/terrain/pick.ts` · `pickTerrain` | `pick.test.ts` |
+| 5.2 | Picking tests from multiple angles and misses | ✅ | — | `src/terrain/pick.test.ts` |
+| **6** | Wire into the app | ✅ | — | `src/app/appLogic.test.ts` |
+| 6.1 | Preset picker and Randomize → `updateScene` as one undo step, then rebuild + `setHeightmap` | ✅ | `src/app/App.tsx` (`onTerrainPreset`, `onRandomize`) · `src/app/presetViews.ts` (`withTerrainPreset`) | `appLogic.test.ts` ("terrain presets") |
+| 6.2 | Sculpt drag → `pickTerrain` → `applyDab` → `updateHeightmap(rect)` → stroke on release | ✅ | `src/app/engine.ts`, `src/app/strokeRecorder.ts` | — (no unit test; GPU path) |
+| 6.3 | Brush ring via `setBrushCursor`, hidden on leave | ✅ | `src/app/engine.ts` · `setBrushCursor` | — |
+| 6.4 | Brush size/strength controls and `[`/`]` keys | ✅ | `src/app/engine.ts` · `setBrush`, `src/app/shortcuts.ts` | `appLogic.test.ts` ("shortcuts `[` and `]`") |
+| 6.5 | Dab + patch upload under 4 ms on `render-test.html` | ⚠️ | No automated check; relies on manual measurement | — |
+
+---
+
+## Acceptance criteria not met by the code
+
+**R1 – Fractal heightmap from a seed**
+- **R1-AC4** (generation under 50 ms): `generate.test.ts` has no timing assertion. The requirement says "SYSTEM SHALL finish in under 50 ms"; task 2.5 acknowledges this needs to be timed but no test enforces it.
+
+**R2 – Five terrain presets**
+- All five criteria are met. `PRESET_VIEWS` exists in `presetViews.ts` and covers R2-AC5 (camera framing per preset in the same undo step). `appLogic.test.ts` verifies it.
+
+**R3 – Randomize**
+- All three criteria are met.
+
+**R4 – Same seed, same terrain (P2)**
+- All criteria are met. P2 test is in `generate.test.ts`.
+
+**R5 – Raise, lower and smooth brush**
+- **R5-AC6** (brush ring shown while sculpt tool is active and pointer is over terrain): implemented in `engine.ts` via `setBrushCursor`, but there is no test for it — the requirement is behavioural/visual and can only be verified by running the app. Not a gap in code, but a gap in automated coverage.
+
+**R6 – Sculpt edits within one frame**
+- **R6-AC3** (dab + patch upload under 4 ms): task 6.5 calls for a measurement on `render-test.html`; no automated assertion enforces it.
+
+**R7 – Heights stay within 0 to 1 (P3)**
+- All criteria are met.
+
+**R8 – Strokes recorded and replayed exactly**
+- **R8-AC2 / task 4.3**: the spec requires a test proving that `buildHeightmap(terrain)` after `endStroke` gives the same map the user saw live. `brush.test.ts` checks that `applyStroke` matches manual dabs, but no test checks the full three-way equivalence: live sculpt → recorded stroke → `buildHeightmap`. This is the gap task 4.3 was meant to close.
+- **R8-AC4** (cap at 60 000 stroke points in `normalizeScene`): needs verification in `src/scene/validate.ts` — not visible in the terrain code, so either it lives in the scene spec's implementation or it is missing.
+
+**R9 – Brush lands under cursor**
+- All three criteria are met and covered by `pick.test.ts`.
+
+---
+
+**Summary of gaps:**
+1. No timing test for generation under 50 ms (R1-AC4 / task 2.5).
+2. No full round-trip test: live sculpting → `buildHeightmap` reproduces the same map (R8-AC2 / task 4.3).
+3. No automated enforcement of the dab + patch-upload budget under 4 ms (R6-AC3 / task 6.5).
+4. The 60 000 stroke-point cap (R8-AC4) is not in the terrain code; whether `normalizeScene` enforces it has not been verified here.

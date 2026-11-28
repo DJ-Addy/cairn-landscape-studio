@@ -1,0 +1,37 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] List steering files
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List steering files
+[tool] List steering directory contents
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List steering directory contents
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+**Product scope.** Cairn is a browser-only landscape studio (no install, no login, no backend) that recreates the late-1990s desktop workflow: fractal terrain with a sculpt brush, a sky dome with sun and presets, five height/slope-blended materials, a water plane, and a WebGL2 ray-march renderer that resolves a 1280×720 image coarse to fine. The core is seven must-haves; stretch goals (sample gallery, cloud layer, primitive objects) are cut if not done by Dec 1 freeze.
+
+**Non-goals.** Feature parity with the original program, opening its scene files, boolean modeling, object import, animation, a node-based material editor, accounts, cloud storage, any backend, and editing on a phone (phone must still open shared scenes).
+
+**Originality guardrails.** The source of inspiration ("Bryce") must never appear in any user-facing string, logo, page title, meta tag, filename, or console output. The only permitted use in the repo is the README credits line. No copied icons, textures, presets, or screenshots from the original; arrange the controls independently.
+
+**Performance budgets** (`tech.md`): live preview ≥ 30 fps (previewMs < 33 ms); final render at 1280×720 under 20 s; terrain generation under 50 ms; brush dab + patch upload well under 4 ms; production JS bundle under 400 kB gzipped; zero external network requests at runtime.
+
+---
+
+**Contradictions between steering docs and README.md**
+
+One real discrepancy and one gap:
+
+1. **`npm run smoke` description differs.** `tech.md` says smoke starts Vite and waits for `window.__cairn.ready`, failing on console errors. `README.md` matches that, but also documents `npm run e2e` as a separate command (`scripts/e2e.mjs`) that drives the full core flow end-to-end. `structure.md`'s `scripts/` layout lists only `smoke.mjs` and `readme-features.mjs`; `e2e.mjs` is absent from the layout table entirely. The README treats `e2e` as a first-class command; `structure.md` doesn't acknowledge it exists.
+
+2. **Final render sample time in README.** The README's screenshot caption says "32 samples per pixel, about 4 s on an integrated laptop GPU." The `tech.md` performance budget sets the ceiling at "under 20 s" for a 1280×720 final render. These aren't contradictory on their face (4 s < 20 s), but the README implies 32 SPP is the normal final render configuration, while the budget says nothing about sample count — if the actual render uses more passes than 32 SPP to meet quality, the 4 s figure in the README would be misleading. This is an internal consistency risk rather than a hard contradiction, but worth flagging.

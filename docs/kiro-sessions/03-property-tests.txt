@@ -1,0 +1,37 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] Find test files containing P1-P4 property tests
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Run the specified vitest suites
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Failed: Run the specified vitest suites
+Now let me pull the specific test lines and their linked spec requirements:
+[tool] Extract the P1-P4 test names with line numbers
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Find P1-P4 requirement references in specs
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+**Property tests P1–P4**
+
+| ID | File | Spec requirement | Property checked |
+|---|---|---|---|
+| **P1** | `src/scene/serialize.test.ts` | export / Requirement 2 | For any normalized scene, encoding it to a link and decoding it back produces a deep-equal scene (`decodeScene(encodeScene(s)) === s`). |
+| **P2** | `src/terrain/generate.test.ts` | terrain / Requirement 4 | Calling `generateBase` twice with the same seed and preset returns identical heightmaps, value for value. |
+| **P3** | `src/terrain/brush.test.ts` | terrain / Requirement 7 | No combination of dab/stroke operations on a valid heightmap ever pushes any height value outside [0, 1]. |
+| **P4** | `src/materials/blend.test.ts` | materials / Requirement 2 | `blendWeights` returns four non-negative weights that sum to 1 (within 1e-6) for any height and slope input, including out-of-range values. |
+
+---
+
+**Test run results: 2 failed, 119 passed (121 total across 10 files)**
+
+Both failures are in `src/terrain/generate.test.ts` — neither is P2, which passed. The two failing tests are:
+
+1. **`returns 256² finite heights normalized to the full [0, 1] range`** — fast-check found that seed `0` with preset `"dunes"` violates this. The counterexample shrunk to `[0, "dunes"]`, meaning that input produces heights that don't span the full [0, 1] range.
+
+2. **`gives different terrain for different seeds`** — the `dunes` preset produces maps for two different seeds whose mean absolute difference (0.0194) falls below the 0.02 threshold the test requires, indicating the dunes generator has insufficient seed sensitivity.

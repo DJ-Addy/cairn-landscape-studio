@@ -1,0 +1,153 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] List hook files
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List hook files
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] List hook files
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List hook files
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Sub-agent: general-task-execution
+[tool] status: InProgress
+[tool] List all files in the hooks directory
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files in the hooks directory
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] List all files in the hooks directory
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files in the hooks directory
+[tool] List all files in hooks directory
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all files in hooks directory
+[tool] Tool Load
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] status: Failed: Read File
+[tool] status: Completed
+Now let me check whether the referenced scripts exist:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Both scripts exist. Now let me check whether a `shaders.md` steering file exists, since `shader-smoke` references it:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Failed: Read File
+[tool] Sub-agent: general-task-execution
+[tool] status: InProgress
+[tool] List filenames in .kiro/steering/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List filenames in .kiro/steering/
+[tool] List filenames in scripts/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List filenames in scripts/
+[tool] List filenames in scripts/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List filenames in scripts/
+[tool] List filenames in .kiro/steering/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List filenames in .kiro/steering/
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Both referenced steering files exist. Here is the full review:
+
+---
+
+## Hooks
+
+### `shader-smoke.json` — `shader-smoke`
+
+**Trigger:** `PostFileSave`
+
+**Matcher:** `src[\\/]render[\\/]shaders([\\/]|\.ts$)` — matches any file saved inside `src/render/shaders/` or the file `src/render/shaders.ts`.
+
+**Action:** Agent action. Runs `npm run smoke -- --page render-test.html --out shots/hook-smoke.png`, reads the JSON output, maps GLSL error line numbers back to the saved file, opens the screenshot and summarises in ≤10 lines. If the smoke test fails, the agent attempts a fix and re-runs (capped at two attempts).
+
+**Will it work?** Yes. `npm run smoke` → `scripts/smoke.mjs` exists. The referenced steering doc `.kiro/steering/shaders.md` exists. The `shots/` directory is git-ignored (expected scratch space). `render-test.html` is listed in the structure rules as a real page with the `window.__cairn.ready` contract the smoke script waits on.
+
+One minor concern: the agent prompt references `{{filePath}}` twice. That is a template variable; whether it expands correctly depends on whether the hook runner substitutes it. If it doesn't, the agent still receives the saved file name in context from the trigger, so the hook degrades gracefully rather than breaking.
+
+---
+
+### `spec-readme.json` — three hooks (`spec-readme-on-save`, `spec-readme-on-create`, `spec-readme-on-delete`)
+
+**Triggers:** `PostFileSave`, `PostFileCreate`, `PostFileDelete` respectively.
+
+**Matcher (all three):** `\.kiro[\\/]specs[\\/].+[\\/]requirements\.md$` — matches any `requirements.md` one level under a spec folder.
+
+**Action:** `node scripts/readme-features.mjs` with a 30-second timeout.
+
+**Will it work?** Yes. `scripts/readme-features.mjs` exists. The `node` command is available in a Node 20 environment. The script reads `.kiro/specs/*/requirements.md` (which is exactly what the matcher targets), so trigger and script are aligned.
+
+---
+
+### `property-tests.json` — three hooks (`property-tests-terrain`, `property-tests-scene`, `property-tests-materials`)
+
+**Triggers:** All `PostFileSave`.
+
+**Matchers:**
+- Terrain: `src[\\/]terrain[\\/][^\\/]+\.ts$` — any `.ts` file directly in `src/terrain/`.
+- Scene: `src[\\/]scene[\\/][^\\/]+\.ts$` — any `.ts` file directly in `src/scene/`.
+- Materials: `src[\\/]materials[\\/][^\\/]+\.ts$` — any `.ts` file directly in `src/materials/`.
+
+**Actions:** `npx vitest run src/<folder> --passWithNoTests` with a 120-second timeout.
+
+**Will it work?** Yes. `vitest` is a devDependency, `npx` resolves it from `node_modules/.bin`. `--passWithNoTests` means the hook doesn't false-alarm on a folder before its test files are written. The timeout of 120 s is generous relative to the target of keeping `npm test` under ~20 s total.
+
+One note: these hooks use `npx vitest run` rather than `npm test`. That bypasses the `npm test` alias (`vitest run`), which is equivalent but means they won't pick up any future changes to the `test` script in `package.json`. Not a bug, just worth knowing.
+
+---
+
+## MCP server (`chrome-devtools`)
+
+**What it is:** `chrome-devtools-mcp@1.14.0` via `npx -y`. It launches an isolated Chrome instance (separate profile, no stored data) at a 1440×900 viewport with usage statistics and performance CrUX reporting disabled. The auto-approved tools cover opening pages, navigating, reading console messages and network requests, and taking screenshots — which is exactly the workflow described in the tech steering (start `npm run dev`, open `http://localhost:5173/`, read shader errors, capture renders, verify no external requests).
+
+**Configuration validity:** Looks correct. `npx -y` will download and cache the package on first use. `--isolated` and the two `--...=false` flags are standard CLI options for this package. The only disabled tool is `upload_file`, which isn't needed for the dev workflow. The auto-approve list is permissive but limited to read-only and navigation operations, so no destructive tools are approved.
+
+---
+
+## Fixes needed
+
+None are required — everything referenced exists and is correctly wired. Two low-priority observations:
+
+1. **`{{filePath}}` template substitution in `shader-smoke`** — confirm the hook runner expands this variable; if it doesn't, the agent prompt reads literally `{{filePath}}` instead of the saved file's path. The hook still functions because the trigger provides context, but the prompt loses specificity.
+2. **`npx vitest run` vs `npm test` in property-tests hooks** — these are equivalent today, but if the `test` script in `package.json` ever gains flags (e.g. `--reporter`) the hooks won't inherit them. Switching to `npm test -- --testPathPattern src/<folder>` would keep them in sync, but it's not broken now.

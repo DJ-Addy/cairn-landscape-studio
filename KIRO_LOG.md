@@ -49,10 +49,79 @@ _Plan: preview shader: ray-marched terrain, sky, sun and an orbit camera._
 
 _Plan: materials by height and slope, water, haze._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+- **Specced:** nothing was written or changed in Kiro today. Kiro was used to review the
+  existing specs, steering and hooks (sessions below).
+- **Vibe-coded:** nothing in Kiro today.
+- **A prompt that worked:** session 3 below: "This project has four property-based tests named
+  P1 to P4 … For each one, name the test file, the spec requirement in .kiro/specs it traces to,
+  and explain in one sentence what property fast-check is checking. Then run exactly this
+  command and report the pass/fail counts: npx vitest run src/terrain src/scene src/materials".
+  Kiro found all four tests, traced each to the right requirement and ran the suites.
+- **Where Kiro went wrong, and how steering fixed it:** in session 2, Kiro reported that no test
+  checks that a live sculpt replays to the same heightmap. That test exists, in
+  `src/app/sculptSync.test.ts` (together with `src/terrain/heightfield.test.ts`), outside the
+  `src/terrain` folder the prompt pointed it at. Steering has not been changed for this yet; a
+  candidate fix is a list of where each spec's tests live in `.kiro/steering/tech.md`.
+
+### Kiro sessions
+
+Kiro CLI 3.7.0 on Windows 11, signed in with GitHub. Each session was a headless run,
+`kiro-cli chat --v3 --no-interactive`, trusted only to read files (`fs_read`, `grep`, `glob`);
+session 3 was also allowed `run_command` so it could run the tests. Kiro's full output, including
+its tool calls, is saved in [`docs/kiro-sessions/`](docs/kiro-sessions/).
+
+1. **Steering review** ([transcript](docs/kiro-sessions/01-steering-review.txt)).
+   Prompt: read every file in `.kiro/steering` and `README.md`; summarize scope, non-goals,
+   originality guardrails and performance budgets; list contradictions with the README.
+   Answer: an accurate summary of scope, non-goals, guardrails and the budgets in `tech.md`
+   (preview ≥ 30 fps, 720p final render under 20 s, terrain under 50 ms, dab under 4 ms, JS
+   under 400 kB gzipped, no runtime network requests). It found one real gap:
+   `.kiro/steering/structure.md` does not list `scripts/e2e.mjs`, which the README documents.
+   It also flagged the README's "32 samples, about 4 s" note as a possible consistency risk
+   against the 20 s budget (not a contradiction).
+2. **Terrain spec against the code** ([transcript](docs/kiro-sessions/02-terrain-spec-vs-code.txt)).
+   Prompt: map every task in `.kiro/specs/terrain/tasks.md` to the code in `src/terrain`, with
+   the covering test file, and list unmet acceptance criteria.
+   Answer: a task-by-task table marking nearly every task implemented, with files, exports and
+   test files. Gaps it raised: no automated timing check for generation under 50 ms (task 2.5,
+   R1) or for a brush dab plus patch upload under 4 ms (task 6.5, R6); the live-sculpt replay
+   test it thought was missing (see "Where Kiro went wrong" above); and it could not confirm the
+   60 000-point stroke cap from the terrain code alone (the cap is in `src/scene/validate.ts`,
+   as `MAX_STROKE_POINTS`, alongside a replay-work cap, `MAX_STROKE_WORK`).
+3. **Property tests P1 to P4** ([transcript](docs/kiro-sessions/03-property-tests.txt)).
+   Answer: P1 link round-trip in `src/scene/serialize.test.ts` (export, Requirement 2); P2 same
+   seed and preset give the same heightmap in `src/terrain/generate.test.ts` (terrain,
+   Requirement 4); P3 brush keeps heights in [0, 1] in `src/terrain/brush.test.ts` (terrain,
+   Requirement 7); P4 blend weights sum to 1 in `src/materials/blend.test.ts` (materials,
+   Requirement 2). Its test run reported 119 passed and 2 failed, both in
+   `src/terrain/generate.test.ts` for the Dunes preset (not P2). The Dunes generator was being
+   changed while Kiro ran, so those failures belong to that in-progress edit, not to Kiro.
+4. **Hooks and MCP review** ([transcript](docs/kiro-sessions/04-hooks-and-mcp.txt)).
+   Prompt: for each hook in `.kiro/hooks`, explain its trigger, matcher and action and whether
+   it works in this repo; review `.kiro/settings/mcp.json`.
+   Answer: all seven hooks are wired correctly and every script they call exists
+   (`shader-smoke` runs the headless render smoke test when a shader is saved; `spec-readme`
+   refreshes the README feature list when a spec's requirements change; `property-tests` runs
+   Vitest for `src/terrain`, `src/scene` or `src/materials` when a file there is saved). The
+   Chrome DevTools MCP server config looks valid and auto-approves only read and navigation
+   tools. Two low-priority notes: confirm that `{{filePath}}` is expanded in the
+   `shader-smoke` prompt, and the property-test hooks call `npx vitest run` directly rather
+   than `npm test`.
+
+5. **Property tests P1 to P4, rerun** ([transcript](docs/kiro-sessions/05-property-tests-rerun.txt)).
+   The same prompt as session 3, run again after the Dunes change and the other review fixes
+   were committed (49e9269). Kiro traced P1 to P4 to the same files and requirements as before,
+   and its test run reported 11 files and 126 tests passed, 0 failed. One small overstatement in
+   its summary: it says the P4 weights "sum to exactly 1"; the test allows a tolerance of 1e-6.
+
+Follow-ups from Kiro's review:
+- Add `scripts/e2e.mjs` to `structure.md`: done in 49e9269.
+- Add a timing check for terrain generation (50 ms): done in 49e9269 as a test in
+  `src/terrain/generate.test.ts`. It fails only past 100 ms, because times rise when the test
+  files run in parallel.
+- Add a timing check for a brush dab plus patch upload (4 ms): still open; it has only been
+  measured by hand.
+- Rerun session 3 once the Dunes change has landed: done (session 5).
 
 ## Sun Nov 29, 2026
 
