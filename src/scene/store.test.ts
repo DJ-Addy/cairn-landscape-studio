@@ -7,6 +7,7 @@ import {
   COALESCE_WINDOW_MS,
   HISTORY_LIMIT,
   __resetStoreForTests,
+  endCoalesce,
   getHistory,
   getScene,
   initialScene,
@@ -24,6 +25,12 @@ import type { Scene } from './types';
 import { normalizeScene } from './validate';
 
 const withHaze = (haze: number) => (s: Scene): Scene => ({ ...s, sky: { ...s.sky, haze } });
+const withYaw = (yaw: number) => (s: Scene): Scene => ({ ...s, camera: { ...s.camera, yaw } });
+const withLevel = (level: number, pitch: number) => (s: Scene): Scene => ({
+  ...s,
+  water: { enabled: true, level },
+  camera: { ...s.camera, pitch },
+});
 const withAzimuth = (azimuth: number) => (s: Scene): Scene => ({ ...s, sky: { ...s.sky, sun: { ...s.sky.sun, azimuth } } });
 const haze = (): number => getScene().sky.haze;
 
@@ -163,6 +170,97 @@ describe('scene store', () => {
     updateScene(withHaze(0.7), { coalesceKey: 'haze' });
     undo();
     expect(haze()).toBe(0.4);
+  });
+
+  it('endCoalesce closes the group: two drags in quick succession are two undo steps', () => {
+    updateScene(withAzimuth(100), { coalesceKey: 'sun' });
+    vi.advanceTimersByTime(50);
+    updateScene(withAzimuth(110), { coalesceKey: 'sun' });
+    endCoalesce(); // pointerup
+    vi.advanceTimersByTime(200); // well inside the coalescing window
+    updateScene(withAzimuth(200), { coalesceKey: 'sun' });
+    vi.advanceTimersByTime(50);
+    updateScene(withAzimuth(210), { coalesceKey: 'sun' });
+    endCoalesce();
+    endCoalesce(); // harmless when nothing is open
+
+    undo();
+    expect(getScene().sky.sun.azimuth).toBe(110);
+    undo();
+    expect(getScene()).toBe(DEFAULT_SCENE);
+  });
+
+  it('does not split a drag when a camera update lands in the middle of it', () => {
+    updateScene(withHaze(0.4), { coalesceKey: 'haze' });
+    vi.advanceTimersByTime(50);
+    updateScene(withYaw(30), { history: 'skip' }); // the view eases on while the slider moves
+    vi.advanceTimersByTime(50);
+    updateScene(withHaze(0.5), { coalesceKey: 'haze' });
+    undo();
+    expect(haze()).toBe(DEFAULT_SCENE.sky.haze);
+    expect(getHistory().canUndo).toBe(false);
+  });
+
+  it('never records a camera move as an undo step, even without history: skip', () => {
+    const listener = vi.fn();
+    listen(listener);
+    updateScene(withYaw(10));
+    updateScene(withYaw(20), { coalesceKey: 'camera' });
+    setScene({ ...getScene(), camera: { ...getScene().camera, pitch: 30 } });
+    expect(listener).toHaveBeenCalledTimes(3);
+    expect(getScene().camera).toEqual({ ...DEFAULT_SCENE.camera, yaw: 20, pitch: 30 });
+    expect(getHistory()).toEqual({ canUndo: false, canRedo: false });
+  });
+
+  it('undo and redo restore everything but the camera, which keeps its live value', () => {
+    updateScene(withHaze(0.1));
+    updateScene((s) => ({ ...s, material: { id: 'basalt' } }));
+    updateScene(withYaw(250), { history: 'skip' }); // the user looks around
+
+    undo();
+    expect(getScene().material.id).toBe(DEFAULT_SCENE.material.id);
+    expect(haze()).toBe(0.1);
+    expect(getScene().camera.yaw).toBe(250);
+
+    updateScene(withYaw(40), { history: 'skip' });
+    undo();
+    expect(haze()).toBe(DEFAULT_SCENE.sky.haze);
+    expect(getScene().camera.yaw).toBe(40);
+    expect(getScene()).toEqual({ ...DEFAULT_SCENE, camera: { ...DEFAULT_SCENE.camera, yaw: 40 } });
+
+    updateScene(withYaw(90), { history: 'skip' });
+    redo();
+    expect(haze()).toBe(0.1);
+    expect(getScene().camera.yaw).toBe(90);
+    redo();
+    expect(getScene().material.id).toBe('basalt');
+    expect(getScene().camera.yaw).toBe(90);
+    expect(getHistory()).toEqual({ canUndo: true, canRedo: false });
+  });
+
+  it('undo of an edit that also moved the camera keeps the live camera', () => {
+    // Raising the water lifts the camera in the same update (one undo step).
+    updateScene(withLevel(0.7, 30), { coalesceKey: 'water-level' });
+    endCoalesce();
+    undo();
+    expect(getScene().water).toEqual(DEFAULT_SCENE.water);
+    expect(getScene().camera.pitch).toBe(30);
+    redo();
+    expect(getScene().water).toEqual({ enabled: true, level: 0.7 });
+    expect(getScene().camera.pitch).toBe(30);
+  });
+
+  it('skips history entries that differ only in the camera', () => {
+    updateScene(withHaze(0.1));
+    // An edit made and reverted inside one coalesced group, with a camera move in between.
+    updateScene((s) => withYaw(77)(withHaze(0.2)(s)), { coalesceKey: 'haze' });
+    vi.advanceTimersByTime(50);
+    updateScene(withHaze(0.1), { coalesceKey: 'haze' });
+    const listener = vi.fn();
+    listen(listener);
+    undo(); // the 'haze' entry would only move the camera back: skipped, straight to the start
+    expect(getScene()).toEqual({ ...DEFAULT_SCENE, camera: { ...DEFAULT_SCENE.camera, yaw: 77 } });
+    expect(listener).toHaveBeenCalledTimes(1);
   });
 
   it("does not record updates with history: 'skip', but still applies and announces them", () => {
@@ -310,8 +408,43 @@ describe('listenForSceneLinks', () => {
     expect(getScene()).toBe(DEFAULT_SCENE);
   });
 
+  it('calls onInvalid for a pasted link it cannot read, and opens one with trailing punctuation', () => {
+    const fakeWindow = new EventTarget();
+    const fakeLocation = { href: 'https://cairn.example/', hash: '' };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('location', fakeLocation);
+    const onInvalid = vi.fn();
+    const stop = listenForSceneLinks(onInvalid);
+    const paste = (hash: string): void => {
+      fakeLocation.hash = hash;
+      fakeWindow.dispatchEvent(new Event('hashchange'));
+    };
+
+    const shared = normalizeScene({ ...DEFAULT_SCENE, terrain: { ...DEFAULT_SCENE.terrain, preset: 'canyon' } });
+    const encoded = encodeScene(shared);
+    paste(`#scene=${encoded.slice(0, -6)}`); // cut short by a chat app
+    expect(onInvalid).toHaveBeenCalledTimes(1);
+    expect(getScene()).toBe(DEFAULT_SCENE);
+
+    paste('#scene=garbage!!');
+    expect(onInvalid).toHaveBeenCalledTimes(2);
+
+    paste(''); // the app clearing the hash is not an invalid link
+    paste('#other=1');
+    expect(onInvalid).toHaveBeenCalledTimes(2);
+
+    paste(`#scene=${encoded}).`); // pasted at the end of a sentence in brackets
+    expect(getScene()).toEqual(shared);
+    expect(onInvalid).toHaveBeenCalledTimes(2);
+
+    stop();
+    paste('#scene=garbage!!');
+    expect(onInvalid).toHaveBeenCalledTimes(2);
+  });
+
   it('is a harmless no-op outside a browser', () => {
     expect(() => listenForSceneLinks()()).not.toThrow();
+    expect(() => listenForSceneLinks(() => {})()).not.toThrow();
   });
 });
 

@@ -19,13 +19,52 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  --rack-gap: 10px;
+  gap: var(--rack-gap);
   margin: -4px;
   padding: 4px 4px 8px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #3a3c41 transparent;
+  /* A thumb you can actually see on the charcoal page, so a rack that scrolls says so. */
+  scrollbar-color: #6c6f77 transparent;
+}
+
+/* Scroll cue: when a rack has more below, its lower edge fades into the page and a small
+   engraved chevron sits on it. It is driven by the rack's own scroll position, so it only
+   exists while the rack overflows and melts away as you reach the end. */
+.rack::after {
+  content: '';
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  flex: none;
+  height: 44px;
+  /* Net height zero (its gap included), so the cue never makes a rack overflow by itself. */
+  margin: calc(-44px - var(--rack-gap)) -4px 0;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='8'%3E%3Cpath d='M1.5 1.5l5.5 5 5.5-5' fill='none' stroke='%23ffd796' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      50% calc(100% - 14px) / 14px 8px no-repeat,
+    linear-gradient(180deg, rgba(19, 20, 22, 0) 0%, rgba(19, 20, 22, 0.82) 62%, rgba(19, 20, 22, 0.96) 100%);
+}
+
+@supports (animation-timeline: scroll()) {
+  .rack::after {
+    animation: rack-cue linear both;
+    animation-timeline: scroll(nearest);
+  }
+}
+
+@keyframes rack-cue {
+  0%,
+  88% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .rack--left {
@@ -34,6 +73,12 @@
 
 .rack--right {
   grid-area: right;
+}
+
+/* Render sits at the foot of its rack, level with the bottom of the screen bezel, whatever
+   the window height. It is never sticky, so it can never sit on top of another control. */
+.rack--right > .slab--render {
+  margin-top: auto;
 }
 
 .stage {
@@ -59,6 +104,28 @@
     gap: 10px;
   }
 
+  /* Five material names across a 244 px rack */
+  .sphere-btn__label {
+    font-size: 9.5px;
+    letter-spacing: -0.01em;
+  }
+
+  /* The slimmer capsule still fits "Rendering" and its percentage side by side. */
+  .render-btn.is-busy {
+    gap: 6px;
+    padding-right: 9px;
+  }
+
+  .render-btn.is-busy .render-btn__text {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+  }
+
+  .render-btn.is-busy .render-btn__pct {
+    min-width: 40px;
+    padding: 4px 5px 3px;
+  }
+
   /* The quality select keeps its label for assistive tech; the hint strip explains it. */
   .view-controls .select > .engraved {
     position: absolute;
@@ -67,18 +134,6 @@
     overflow: hidden;
     clip-path: inset(50%);
     white-space: nowrap;
-  }
-}
-
-@media (max-width: 900px) {
-  .studio {
-    grid-template-columns: 276px minmax(0, 1fr);
-    grid-template-rows: 50px minmax(0, 1fr) minmax(0, 1fr) 32px;
-    grid-template-areas:
-      'top top'
-      'left stage'
-      'right stage'
-      'hint hint';
   }
 }
 
@@ -123,7 +178,7 @@
 }
 
 .wordmark__tag {
-  font: 600 8.5px/1 var(--font-ui);
+  font: 600 9px/1 var(--font-ui);
   letter-spacing: 0.42em;
   text-transform: uppercase;
   color: var(--ink-3);
@@ -237,6 +292,7 @@
   position: relative;
   height: 100%;
   overflow: hidden;
+  container-type: inline-size;
   border-radius: 16px;
   background: #060607;
   box-shadow:
@@ -292,7 +348,7 @@
   padding: 5px 11px 5px 8px;
   border-radius: 999px;
   pointer-events: none;
-  font: 600 9px/1 var(--font-ui);
+  font: 600 9.5px/1 var(--font-ui);
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--ink-2);
@@ -321,7 +377,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: calc(100% - 150px);
+  max-width: calc(100% - 164px);
   padding: 7px 15px 7px 11px;
   border-radius: 999px;
   background: linear-gradient(180deg, rgba(46, 48, 53, 0.88), rgba(22, 23, 26, 0.88));
@@ -334,6 +390,11 @@
   animation: chip-in 0.24s var(--ease-out);
 }
 
+/* Over a finished render nothing shares the top edge with the chip. */
+.vp-overlay--result .vp-chip {
+  max-width: calc(100% - 24px);
+}
+
 @keyframes chip-in {
   from {
     opacity: 0;
@@ -342,7 +403,7 @@
 }
 
 .vp-chip__title {
-  font: 400 8.5px/1 var(--font-display);
+  font: 400 9.5px/1 var(--font-display);
   letter-spacing: 0.2em;
   text-transform: uppercase;
   color: var(--ink-2);
@@ -401,6 +462,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100% - 24px);
   padding: 9px;
   border-radius: 26px;
   transform: translateX(-50%);
@@ -426,25 +488,69 @@
   padding: 0 18px 0 14px;
 }
 
+/* On a small screen the two secondary pills keep their icon and lose the visible word (it stays
+   their accessible name, and the hint strip spells it out), so the tray never spills off the glass. */
+@container (max-width: 540px) {
+  .vp-chip__title,
+  .vp-cancel .keycap {
+    display: none;
+  }
+
+  .vp-tray {
+    gap: 8px;
+    padding: 7px;
+  }
+
+  .vp-tray .gel--pill:not(.gel--amber) {
+    padding: 0 12px;
+  }
+
+  .vp-tray .gel--pill:not(.gel--amber) .gel__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
 /* ---------- Toast and link box ---------- */
 
+/* Toasts rise from the bottom centre, away from the status chips along the top edge; over a
+   finished render they sit just above the Download / Copy link / Back tray. */
 .toast-zone {
   position: absolute;
-  top: 14px;
-  left: 50%;
+  left: 12px;
+  right: 12px;
+  bottom: 18px;
   z-index: 6;
-  transform: translateX(-50%);
+  display: flex;
+  justify-content: center;
   pointer-events: none;
+}
+
+.screen__glass[data-phase='rendering'] .toast-zone {
+  bottom: 22px;
+}
+
+.screen__glass[data-phase='result'] .toast-zone {
+  bottom: 86px;
+}
+
+.screen--phone .screen__glass[data-phase='result'] .toast-zone {
+  bottom: 18px;
 }
 
 .toast {
   display: flex;
   align-items: center;
   gap: 9px;
+  max-width: 100%;
   padding: 7px 16px 7px 7px;
   border-radius: 999px;
-  white-space: nowrap;
-  font: 500 12.5px/1 var(--font-ui);
+  text-wrap: balance;
+  font: 500 12.5px/1.25 var(--font-ui);
   color: var(--ink);
   background: linear-gradient(180deg, #4d5056, #2c2e33);
   box-shadow:
@@ -457,7 +563,14 @@
 @keyframes toast-in {
   from {
     opacity: 0;
-    transform: translateY(-8px) scale(0.96);
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+@keyframes link-box-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.97);
   }
 }
 
@@ -490,7 +603,7 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.15),
     0 0 0 1px rgba(0, 0, 0, 0.75),
     0 24px 50px rgba(0, 0, 0, 0.65);
-  animation: toast-in 0.24s var(--ease-out);
+  animation: link-box-in 0.24s var(--ease-out);
 }
 
 .link-fallback__title {
@@ -524,7 +637,7 @@
 .link-fallback__help {
   margin: 0;
   font-size: 11.5px;
-  color: var(--ink-3);
+  color: var(--ink-2);
 }
 
 .link-fallback .gel {
@@ -583,7 +696,7 @@
   flex: none;
   padding-left: 12px;
   border-left: 1px solid rgba(255, 255, 255, 0.06);
-  font: 500 9.5px/1 var(--font-ui);
+  font: 500 10px/1 var(--font-ui);
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.16em;
   text-transform: uppercase;
@@ -618,8 +731,12 @@
   cursor: crosshair;
   touch-action: none;
   user-select: none;
+  /* Its own compositing layer: the dome redraws on every frame of an orbit (its compass and
+     sun follow the view), and without this the rack behind it would be repainted with it. */
+  will-change: transform;
 }
 
+/* Static: its blurred shadow is drawn once, on a layer of its own, never per frame. */
 .dome__bezel {
   position: absolute;
   inset: 0;
@@ -627,6 +744,17 @@
   height: 100%;
   overflow: visible;
   filter: drop-shadow(0 6px 10px rgba(0, 0, 0, 0.55));
+  will-change: transform;
+}
+
+/* The compass ticks and letters, which turn with the view. */
+.dome__scale {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
 }
 
 .dome__cardinal {
@@ -766,7 +894,10 @@
   border-radius: 50%;
   cursor: grab;
   touch-action: none;
-  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5));
+  /* A round shadow rather than a drop-shadow filter, and a layer of its own: the globe lines
+     change on every frame of an orbit, and a filter would be recomputed with them. */
+  box-shadow: 0 3px 4px rgba(0, 0, 0, 0.5);
+  will-change: transform;
 }
 
 .trackball:active {
@@ -793,7 +924,15 @@
   fill: none;
   stroke: var(--amber);
   stroke-width: 1.3;
-  filter: drop-shadow(0 0 2px rgba(255, 180, 80, 0.85));
+}
+
+/* The equator's glow: a wide, faint stroke under it (cheaper per frame than a filter). */
+.trackball__glow {
+  fill: none;
+  stroke: rgba(255, 180, 80, 0.32);
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .trackball__gloss {
@@ -819,11 +958,14 @@
   font: 500 11.5px/1 var(--font-ui);
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+  /* The turn and tilt figures change on every frame of an orbit: on a layer of their own they
+     no longer repaint the brushed slab behind them (about 50 -> 60 fps on an integrated GPU). */
+  will-change: transform;
 }
 
 .view-stats__k {
   margin-right: 3px;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -978,6 +1120,9 @@
   position: relative;
   z-index: 2;
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: left;
   font: 400 13px/1 var(--font-display);
   letter-spacing: 0.22em;
@@ -998,6 +1143,7 @@
 .render-btn__pct {
   position: relative;
   z-index: 2;
+  flex: none;
   min-width: 46px;
   padding: 4px 7px 3px;
   border-radius: 6px;
@@ -1018,7 +1164,7 @@
   align-items: center;
   gap: 3px;
   margin: 12px 0 0;
-  font: 500 10px/1.2 var(--font-ui);
+  font: 500 11px/1.25 var(--font-ui);
   letter-spacing: 0.06em;
   color: var(--ink-3);
 }
@@ -1090,15 +1236,13 @@
   inset: 0;
 }
 
-/* ---------- Shorter screens (laptops): tighten the racks so everything fits ---------- */
+/* ---------- Shorter screens (laptops): tighten the racks so everything fits ----------
+   Real laptop viewports are the screen minus the taskbar and the browser's own bars: a 1080p
+   panel at 125 % gives about 1536 x 730, at 150 % about 1280 x 585 to 657, and a 1366 x 768
+   panel at 125 % about 1093 x 551. Each tier below keeps every control on screen, labelled
+   and uncovered, down to 541 px; shorter windows get the stacked editor further down. */
 
-.slab--render {
-  position: sticky;
-  bottom: 0;
-  z-index: 2;
-}
-
-@media (max-height: 880px) {
+@media (max-height: 890px) {
   .studio {
     grid-template-rows: 46px minmax(0, 1fr) 30px;
     gap: 8px 10px;
@@ -1106,7 +1250,7 @@
   }
 
   .rack {
-    gap: 8px;
+    --rack-gap: 8px;
   }
 
   .slab {
@@ -1122,7 +1266,7 @@
   }
 
   .slider {
-    margin-top: 6px;
+    margin-top: 5px;
     gap: 2px;
   }
 
@@ -1171,23 +1315,550 @@
 }
 
 @media (max-height: 760px) {
-  .tile--relief {
-    aspect-ratio: 2 / 1;
+  .rack {
+    --rack-gap: 7px;
   }
 
-  .socket__caption,
+  .slab__head {
+    margin-bottom: 7px;
+  }
+
+  .tile--relief {
+    aspect-ratio: 5 / 2;
+  }
+
+  .readout--terrain {
+    margin-top: 6px;
+  }
+
+  .slider {
+    margin-top: 4px;
+  }
+
+  /* Captions stay (a row of bare icons is a guessing game), one size smaller. */
+  .socket {
+    gap: 3px;
+  }
+
+  .socket .gel--round {
+    width: 34px;
+    height: 34px;
+  }
+
+  .socket__caption {
+    font-size: 9px;
+  }
+
+  .sphere-btn {
+    gap: 5px;
+  }
+
+  .sphere-btn__ball {
+    width: 34px;
+    height: 34px;
+  }
+
+  .sphere-btn__plinth {
+    top: 32px;
+    width: 32px;
+    margin-left: -16px;
+  }
+
   .sphere-btn__label {
+    font-size: 9.5px;
+  }
+}
+
+/* 1280 x 585 to 1280 x 657, 1366 x 625, 1093 x 551: terrain presets become captioned chips,
+   the dome scales with the window, and the Render capsule drops its redundant heading. */
+@media (max-height: 700px) {
+  .studio {
+    grid-template-rows: 42px minmax(0, 1fr) 28px;
+    gap: 6px 10px;
+    padding: 5px 10px 6px;
+  }
+
+  .rack {
+    --rack-gap: 6px;
+    padding-bottom: 6px;
+  }
+
+  .slab {
+    padding: 5px 10px 8px;
+  }
+
+  .slab__head {
+    height: 20px;
+    margin-bottom: 6px;
+  }
+
+  .readout--title {
+    padding: 6px 18px 5px;
+  }
+
+  .hintstrip__text {
+    font-size: 12px;
+  }
+
+  /* Terrain: chips with the relief showing through, seed readout folded away */
+  .tiles--terrain {
+    gap: 6px;
+  }
+
+  .tile--relief {
+    aspect-ratio: auto;
+    height: 32px;
+  }
+
+  .tile--relief .tile__caption {
+    inset: 3px;
+    display: grid;
+    place-items: center;
+    padding: 0 2px;
+    font-size: 9px;
+    letter-spacing: 0.03em;
+    border-radius: 8px;
+    background: linear-gradient(180deg, rgba(10, 10, 12, 0.34), rgba(10, 10, 12, 0.62));
+  }
+
+  .tile--dice .tile__caption {
+    background: none;
+  }
+
+  .tile__dice {
+    padding-bottom: 0;
+  }
+
+  .tile__dice .icon {
     display: none;
   }
 
   .readout--terrain {
-    margin-top: 8px;
+    margin-top: 6px;
+    padding-top: 4px;
+    padding-bottom: 3px;
+  }
+
+  /* Sculpt and material: smaller wells, captions kept */
+  .sockets {
+    margin-bottom: 0;
+  }
+
+  .socket__well {
+    padding: 3px;
+  }
+
+  .socket .gel--round {
+    width: 32px;
+    height: 32px;
+  }
+
+  .sphere-btn {
+    gap: 4px;
+    padding-top: 2px;
+  }
+
+  .sphere-btn__ball {
+    width: 30px;
+    height: 30px;
+  }
+
+  .sphere-btn__plinth {
+    top: 27px;
+    width: 28px;
+    height: 7px;
+    margin-left: -14px;
+  }
+
+  /* Sliders: one tight row of label and value over the groove */
+  .slider {
+    margin-top: 4px;
+    gap: 0;
+  }
+
+  .slider__value {
+    padding: 2px 6px 1px;
+  }
+
+  .slider__input {
+    height: 20px;
+  }
+
+  .rocker__track {
+    height: 22px;
+  }
+
+  .rocker__knob {
+    width: 18px;
+    height: 18px;
+  }
+
+  .rocker[aria-checked='true'] .rocker__knob {
+    transform: translateX(26px);
+  }
+
+  /* Sky: the dome keeps the room the Render capsule leaves it */
+  .dome-wrap {
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+
+  .dome {
+    width: clamp(124px, 24vh, 164px);
+    height: clamp(124px, 24vh, 164px);
+  }
+
+  .readout--sun {
+    padding: 4px 11px 3px;
+  }
+
+  .tile--sky {
+    gap: 4px;
+    padding: 3px 3px 5px;
+  }
+
+  .tile__dome {
+    height: 20px;
+  }
+
+  /* View and render */
+  .trackball-socket .trackball,
+  .trackball-socket svg {
+    width: 52px;
+    height: 52px;
+  }
+
+  .view-col {
+    gap: 7px;
+  }
+
+  .slab--render {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  .slab--render .slab__head {
+    display: none;
+  }
+
+  .render-btn {
+    height: 48px;
+    margin: 2px 0;
+  }
+
+  .render-btn__lens {
+    width: 38px;
+    height: 38px;
   }
 }
 
-/* The short-screen rules above reset the grid rows; the stacked layout needs its four rows back. */
-@media (max-width: 900px) and (max-height: 880px) {
+@media (max-height: 620px) {
+  .readout--terrain {
+    display: none;
+  }
+}
+
+/* 1093 x 551 and the like: the last few pixels, from the frames rather than the controls. */
+@media (max-height: 600px) {
   .studio {
-    grid-template-rows: 46px minmax(0, 1fr) minmax(0, 1fr) 30px;
+    grid-template-rows: 40px minmax(0, 1fr) 26px;
+    padding-top: 4px;
+  }
+
+  .rack {
+    --rack-gap: 5px;
+  }
+
+  .slab {
+    padding: 4px 9px 6px;
+  }
+
+  .slab__head {
+    height: 19px;
+    margin-bottom: 5px;
+  }
+
+  .tile--relief {
+    height: 29px;
+  }
+
+  .socket .gel--round {
+    width: 30px;
+    height: 30px;
+  }
+
+  .slider {
+    margin-top: 3px;
+  }
+}
+
+/* ---------- Tall screens: the racks reach the foot of the bezel ---------- */
+
+@media (min-width: 1500px) and (min-height: 1000px) {
+  .studio {
+    grid-template-columns: clamp(284px, 16vw, 340px) minmax(0, 1fr) clamp(284px, 16vw, 340px);
+  }
+
+  .rack {
+    --rack-gap: 14px;
+  }
+
+  /* Nothing scrolls this tall: each rack spreads its panels evenly down the full height, so
+     both columns line up with the top and the foot of the bezel. */
+  .rack::after {
+    display: none;
+  }
+
+  .rack {
+    justify-content: space-between;
+  }
+
+  .rack--right > .slab--render {
+    margin-top: 0;
+  }
+
+  .slab {
+    padding: 10px 14px 16px;
+  }
+
+  .slab__head {
+    margin-bottom: 14px;
+  }
+
+  .slider {
+    margin-top: 14px;
+  }
+
+  .socket .gel--round {
+    width: 46px;
+    height: 46px;
+  }
+
+  .sphere-btn__ball {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sphere-btn__plinth {
+    top: 42px;
+    width: 42px;
+    margin-left: -21px;
+  }
+
+  .readout--terrain {
+    margin-top: 14px;
+  }
+
+  .dome {
+    width: 236px;
+    height: 236px;
+  }
+
+  .dome-wrap {
+    margin-bottom: 16px;
+  }
+
+  .tile__dome {
+    height: 36px;
+  }
+
+  .trackball-socket .trackball,
+  .trackball-socket svg {
+    width: 84px;
+    height: 84px;
+  }
+}
+
+/* QHD and larger at 100 %: the rack hardware grows with the screen instead of floating in it.
+   zoom scales layout and type together (crisp, unlike a transform), and pointer maths that use
+   getBoundingClientRect stay consistent with it. The screen itself is never zoomed. */
+@media (min-width: 2200px) and (min-height: 1300px) {
+  .studio {
+    grid-template-columns: 380px minmax(0, 1fr) 380px;
+    grid-template-rows: 64px minmax(0, 1fr) 42px;
+  }
+
+  .rack,
+  .topbar,
+  .hintstrip {
+    zoom: 1.3;
+  }
+}
+
+/* ---------- Stacked editor ----------
+   A window too narrow (or too short) for three columns: a fine-pointer desktop window snapped
+   to half a screen, or zoomed to 200 %. The screen comes first at the full width, the panels
+   follow, and the page scrolls. Every edit control stays available; touch phones and small
+   tablets get the view-only viewer instead (NARROW_QUERY, narrow.css). */
+
+@media (max-width: 900px), (max-height: 540px) {
+  .studio:not(.studio--narrow) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: repeat(4, max-content);
+    grid-auto-rows: max-content;
+    grid-template-areas:
+      'top top'
+      'hint hint'
+      'stage stage'
+      'left right';
+    align-content: start;
+    align-items: start;
+    gap: 10px 12px;
+    padding: 6px 12px 8px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #6c6f77 transparent;
+  }
+
+  .studio:not(.studio--narrow) .topbar {
+    min-height: 44px;
+  }
+
+  /* A 16:9 screen as wide as the window, short enough that the panels below peek in */
+  .studio:not(.studio--narrow) .stage {
+    height: clamp(200px, calc((100vw - 52px) * 0.5625 + 28px), 62vh);
+  }
+
+  .studio:not(.studio--narrow) .rack {
+    margin: 0;
+    padding: 0;
+    overflow: visible;
+  }
+
+  .studio:not(.studio--narrow) .rack::after {
+    display: none;
+  }
+
+  /* The panels are wide again here, so the quality select gets its visible label back. */
+  .studio:not(.studio--narrow) .view-controls .select > .engraved {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+
+  /* Render leads its column, right under the screen it fills */
+  .studio:not(.studio--narrow) .rack--right > .slab--render {
+    order: -1;
+    margin-top: 0;
+  }
+
+  /* The hint strip rides under the top bar and stays pinned to the top while the panels
+     scroll, so hovering any control still explains it. At rest it covers nothing. */
+  .studio:not(.studio--narrow) .hintstrip {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: 32px;
+    box-shadow:
+      inset 0 1px 3px rgba(0, 0, 0, 0.9),
+      inset 0 0 0 1px rgba(0, 0, 0, 0.5),
+      0 1px 0 rgba(255, 255, 255, 0.06),
+      0 10px 16px -2px rgba(12, 13, 15, 0.85);
+  }
+}
+
+/* Wide but short (a big window zoomed in): keep the two panel columns at a sensible width. */
+@media (min-width: 901px) and (max-height: 540px) {
+  .studio:not(.studio--narrow) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 420px) minmax(0, 420px) minmax(0, 1fr);
+    grid-template-areas:
+      'top top top top'
+      'hint hint hint hint'
+      'stage stage stage stage'
+      '. left right .';
+  }
+}
+
+/* Narrower: a slimmer top bar */
+@media (max-width: 700px) {
+  .studio:not(.studio--narrow) .topbar {
+    gap: 12px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__scene > .engraved {
+    display: none;
+  }
+
+  .studio:not(.studio--narrow) .readout--title {
+    min-width: 0;
+  }
+}
+
+/* One column: the screen, Render, then the panels in workflow order */
+@media (max-width: 560px) {
+  .studio:not(.studio--narrow) {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: none;
+  }
+
+  .studio:not(.studio--narrow) > * {
+    grid-area: auto;
+  }
+
+  .studio:not(.studio--narrow) .rack {
+    display: contents;
+  }
+
+  .studio:not(.studio--narrow) .topbar {
+    order: 0;
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-top: 2px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__scene {
+    order: 3;
+    flex: 1 0 100%;
+  }
+
+  .studio:not(.studio--narrow) .readout--title {
+    flex: 1;
+    max-width: none;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions {
+    margin-left: auto;
+  }
+
+  .studio:not(.studio--narrow) .hintstrip {
+    order: 1;
+  }
+
+  .studio:not(.studio--narrow) .stage {
+    order: 2;
+  }
+
+  .studio:not(.studio--narrow) .rack--right > .slab--render {
+    order: 3;
+  }
+
+  .studio:not(.studio--narrow) .rack--left > .slab {
+    order: 4;
+  }
+
+  .studio:not(.studio--narrow) .rack--right > .slab:not(.slab--render) {
+    order: 5;
+  }
+}
+
+@media (max-width: 420px) {
+  .studio:not(.studio--narrow) .wordmark__tag {
+    display: none;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions .gel--pill {
+    padding: 0 11px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions .gel--pill .gel__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }

@@ -2,6 +2,10 @@
  * Share links. A scene travels in the URL hash as #scene=<payload>, where payload is
  * base64url(deflate(UTF-8(JSON(normalizeScene(scene))), LINK_DICTIONARY)). The hash never
  * reaches a server, so links work on any static host and stay private to whoever holds them.
+ *
+ * Reading is forgiving where it is safe: punctuation and whitespace that chat apps and prose
+ * glue onto a link are ignored. A link that is cut short or damaged is reported as 'invalid'
+ * by readSceneLink, so the app can say so instead of silently opening the default scene.
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
 import type { Scene } from './types';
@@ -102,26 +106,69 @@ export function encodeScene(scene: Scene): string {
   return bytesToBase64Url(deflateSync(strToU8(json), { level: 9, dictionary: LINK_DICTIONARY }));
 }
 
-/** Decodes a payload from encodeScene. Returns a normalized scene, or null for anything invalid. */
-export function decodeScene(encoded: string): Scene | null {
+/** Characters a payload can contain: base64url, standard base64 and its padding. */
+const PAYLOAD_CHAR = /[A-Za-z0-9_+/=-]/;
+const NON_PAYLOAD_CHAR = /[^A-Za-z0-9_+/=-]/;
+
+/**
+ * The payload without what chat apps, mail clients and prose glue onto a link: whitespace and
+ * punctuation such as a full stop, a closing bracket or quote, or an ellipsis. No payload
+ * character is ever removed, so this cannot change a valid payload.
+ */
+function trimPayload(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && !PAYLOAD_CHAR.test(text[start])) start++;
+  while (end > start && !PAYLOAD_CHAR.test(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
+type Decoded = { scene: Scene } | { reason: string };
+
+function decodeDetailed(encoded: unknown): Decoded {
   try {
-    if (typeof encoded !== 'string') return null;
-    const text = encoded.trim();
-    if (text.length === 0 || text.length > MAX_ENCODED_LENGTH) return null;
+    if (typeof encoded !== 'string') return { reason: 'the link holds no scene' };
+    if (encoded.length > MAX_ENCODED_LENGTH) return { reason: 'the link is too long' };
+    const text = trimPayload(encoded);
+    if (text.length === 0) return { reason: 'the link holds no scene' };
+    if (NON_PAYLOAD_CHAR.test(text)) return { reason: 'the link contains characters a scene never uses' };
     const compressed = base64UrlToBytes(text);
-    if (!compressed || compressed.length === 0) return null;
+    if (!compressed || compressed.length === 0) return { reason: 'the link is incomplete or damaged' };
 
     // A fixed output buffer bounds memory; filling it completely means the data was too big.
     const capacity = Math.min(MAX_JSON_BYTES, compressed.length * MAX_INFLATE_RATIO + 1024) + 1;
-    const raw = inflateSync(compressed, { out: new Uint8Array(capacity), dictionary: LINK_DICTIONARY });
-    if (raw.length === 0 || raw.length >= capacity) return null;
+    let raw: Uint8Array;
+    try {
+      raw = inflateSync(compressed, { out: new Uint8Array(capacity), dictionary: LINK_DICTIONARY });
+    } catch {
+      return { reason: 'the link is incomplete or damaged' };
+    }
+    if (raw.length >= capacity) return { reason: 'the scene in the link is too large' };
+    if (raw.length === 0) return { reason: 'the link is incomplete or damaged' };
 
-    const parsed: unknown = JSON.parse(strFromU8(raw));
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
-    return normalizeScene(parsed);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(strFromU8(raw));
+    } catch {
+      return { reason: 'the link is incomplete or damaged' };
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      return { reason: 'the link does not hold a scene' };
+    }
+    return { scene: normalizeScene(parsed) };
   } catch {
-    return null;
+    return { reason: 'the link is incomplete or damaged' };
   }
+}
+
+/**
+ * Decodes a payload from encodeScene. Returns a normalized scene, or null for anything invalid.
+ * Whitespace and punctuation around the payload (a link pasted at the end of a sentence or
+ * inside brackets) are ignored.
+ */
+export function decodeScene(encoded: string): Scene | null {
+  const result = decodeDetailed(encoded);
+  return 'scene' in result ? result.scene : null;
 }
 
 function currentLocation(): { href: string; hash: string } | undefined {
@@ -146,7 +193,11 @@ export function sceneToUrl(scene: Scene, base?: string): string {
   return `${stripHash(page)}#${SCENE_HASH_PARAM}=${encodeScene(scene)}`;
 }
 
-/** Value of one "key=value" parameter in a hash such as "#a=1&scene=…&b". */
+/**
+ * Value of one "key=value" parameter in a hash such as "#a=1&scene=…&b", percent-decoded, or
+ * null when the parameter is absent. A malformed escape (a link cut inside "%2D") is left as
+ * it is, so the payload still decodes when the escape was only punctuation glued on the end.
+ */
 function readHashParam(hash: string, name: string): string | null {
   const body = hash.replace(/^[#/?]+/, '');
   for (const part of body.split('&')) {
@@ -157,20 +208,39 @@ function readHashParam(hash: string, name: string): string | null {
     try {
       return decodeURIComponent(value);
     } catch {
-      return null;
+      return value;
     }
   }
   return null;
 }
 
-/** The scene carried by a location's #scene= hash parameter, or null when absent or invalid. */
-export function sceneFromLocation(loc?: { hash: string }): Scene | null {
+/** What a page's #scene= link holds. */
+export type SceneLink =
+  | { status: 'none' }
+  | { status: 'ok'; scene: Scene }
+  | { status: 'invalid'; reason: string };
+
+/**
+ * Reads the #scene= parameter of a location's hash (the page's own by default). 'none' when
+ * there is no scene= parameter at all; 'invalid' when there is one but it cannot be read (cut
+ * short, mangled, or not a scene), with a short human-readable reason; otherwise the
+ * normalized scene. Never throws.
+ */
+export function readSceneLink(loc?: { hash: string }): SceneLink {
   try {
     const source = loc ?? currentLocation();
-    if (!source || typeof source.hash !== 'string') return null;
+    if (!source || typeof source.hash !== 'string') return { status: 'none' };
     const value = readHashParam(source.hash, SCENE_HASH_PARAM);
-    return value === null ? null : decodeScene(value);
+    if (value === null) return { status: 'none' };
+    const result = decodeDetailed(value);
+    return 'scene' in result ? { status: 'ok', scene: result.scene } : { status: 'invalid', reason: result.reason };
   } catch {
-    return null;
+    return { status: 'none' };
   }
+}
+
+/** The scene carried by a location's #scene= hash parameter, or null when absent or invalid. */
+export function sceneFromLocation(loc?: { hash: string }): Scene | null {
+  const link = readSceneLink(loc);
+  return link.status === 'ok' ? link.scene : null;
 }

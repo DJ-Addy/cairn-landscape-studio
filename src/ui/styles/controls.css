@@ -246,7 +246,7 @@
 }
 
 .gel--amber:disabled {
-  color: var(--ink-4);
+  color: var(--ink-3);
   text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.6);
   background: linear-gradient(180deg, #5d6067 0%, #45484e 46%, #35373c 54%, #2b2d31 100%);
 }
@@ -279,7 +279,7 @@
 }
 
 .socket__caption {
-  font: 600 9px/1 var(--font-ui);
+  font: 600 10px/1 var(--font-ui);
   letter-spacing: 0.14em;
   text-transform: uppercase;
   color: var(--ink-3);
@@ -487,7 +487,7 @@
   font: 600 10px/1.1 var(--font-ui);
   letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: var(--ink-4);
+  color: var(--ink-2);
   background: var(--lcd-bg);
   box-shadow:
     inset 0 1px 2px rgba(0, 0, 0, 0.9),
@@ -529,7 +529,7 @@
   text-transform: uppercase;
   font-size: 9.5px;
   letter-spacing: 0.14em;
-  opacity: 0.6;
+  opacity: 0.72;
 }
 
 .readout__main {
@@ -688,8 +688,8 @@
   padding: 10px 4px 4px;
   border-radius: 0 0 8px 8px;
   pointer-events: none;
-  font: 600 8.5px/1 var(--font-ui);
-  letter-spacing: 0.1em;
+  font: 600 9.5px/1 var(--font-ui);
+  letter-spacing: 0.05em;
   text-transform: uppercase;
   text-align: center;
   white-space: nowrap;
@@ -761,7 +761,7 @@
   box-shadow:
     inset 0 0 0 1px rgba(0, 0, 0, 0.55),
     0 1px 2px rgba(0, 0, 0, 0.5);
-  filter: saturate(0.8) brightness(0.82);
+  filter: saturate(0.85) brightness(0.9);
   transition:
     filter 0.15s,
     transform 0.12s var(--ease-press);
@@ -837,8 +837,8 @@
 }
 
 .tile__label {
-  font: 600 8px/1 var(--font-ui);
-  letter-spacing: 0.03em;
+  font: 600 9px/1 var(--font-ui);
+  letter-spacing: 0.02em;
   text-transform: uppercase;
   text-align: center;
   white-space: nowrap;
@@ -924,7 +924,7 @@
 }
 
 .sphere-btn__label {
-  font: 500 9.5px/1 var(--font-ui);
+  font: 500 10.5px/1 var(--font-ui);
   letter-spacing: 0;
   white-space: nowrap;
   color: var(--ink-3);

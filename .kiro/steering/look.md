@@ -25,14 +25,18 @@ from the original, and its name never appears in the product (see the guardrails
   tools stay lit.
 - **Objects, not form fields.** Materials are picked from glossy spheres; sky presets from small
   sky-dome tiles; the sun is a glowing disc dragged across a hemispherical dome seen from above,
-  with compass ticks. Sliders have chunky thumbs and engraved tracks. Toggles look like
+  drawn heading-up from the camera, with compass ticks and N, E, S, W running clockwise like a
+  real compass (the readout gives the compass point and bearing, "S 190° · el 12°"). Sliders have chunky thumbs and engraved tracks. Toggles look like
   physical switches with an indicator light.
 - **Labels like engraved type.** Small, letter-spaced, upper-case or small-caps labels; numeric
-  readouts in tabular figures. System font stacks only (no web fonts, no network).
+  readouts in tabular figures. Two bundled fonts only, Saira (text) and Michroma (wordmark and engraved labels), both SIL OFL 1.1, installed from npm (`@fontsource/*`) and served from the app's own origin, so there is still no network request to anyone else.
 - **One warm accent.** Neutral chrome with one warm accent (amber or sunset orange) for the
   active tool, the Render button and progress; sky-preset colours appear only in their swatches.
 - **The Render button is an event.** Large and unmistakable. While rendering, a progress strip
   names the pass (coarse, medium, full, refine) and counts samples; Cancel is always visible.
+- **A viewfinder, not a surprise.** The preview marks the 1280 x 720 frame with amber corner
+  marks, a "1280 × 720" tag and a dim outside it; the render then resolves in exactly that
+  rectangle, so pressing Render never changes the framing.
 - **Snappy motion.** Presses and toggles respond immediately (under 100 ms); no long easing on
   controls. Respect `prefers-reduced-motion`.
 - **Icons** are simple, geometric and drawn for Cairn in SVG: raise, lower, smooth, orbit,

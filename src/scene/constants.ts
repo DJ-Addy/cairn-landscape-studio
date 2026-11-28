@@ -28,8 +28,14 @@ export const CAMERA_FOV_MAX = 75;
 export const HAZE_MIN = 0;
 export const HAZE_MAX = 1;
 
-export const WATER_LEVEL_MIN = 0;
-export const WATER_LEVEL_MAX = 1;
+/**
+ * Water level range, in heightmap units. The tile's border eases down to the ground plane at
+ * height 0, so water at 0 would sit exactly on that plane and outline the tile as a square
+ * moat; a level just above it keeps a clean shoreline. Above 0.8 only a few summits of the
+ * tallest preset stay dry and the default view would be under water, so the range stops there.
+ */
+export const WATER_LEVEL_MIN = 0.02;
+export const WATER_LEVEL_MAX = 0.8;
 
 export const BRUSH_RADIUS_MIN = 2;
 export const BRUSH_RADIUS_MAX = 48;

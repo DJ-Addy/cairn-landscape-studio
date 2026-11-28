@@ -7,7 +7,7 @@ import { HEIGHT_SCALE } from '../scene/constants';
 import { cameraBasis, DEG, sunDirection, type Vec3 } from '../scene/math';
 import type { BrushMode, Scene } from '../scene/types';
 import { MATERIALS } from '../materials/materials';
-import { SKY_PRESETS } from '../sky/presets';
+import { SKY_PRESETS, type SkyPresetDef } from '../sky/presets';
 import { mixRgb, scaleRgb, type RGB } from './color';
 import type { Program } from './gl';
 
@@ -54,6 +54,25 @@ const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1);
   return t * t * (3 - 2 * t);
 };
+
+const luma = (c: RGB) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+const lightAt = (sky: SkyPresetDef, el: number): RGB => mixRgb(sky.lightHigh, sky.lightLow, 1 - smooth(0, 32, el));
+
+/**
+ * Lit side of the clouds. A daylight preset's clouds take on the colour of the sunlight as the
+ * sun moves away from the height the preset was composed for (golden decks at a low sun), and
+ * sink into their shadow colour once the sun has set instead of glowing white over a dark land.
+ */
+function cloudLitColor(sky: SkyPresetDef, el: number, day: number): RGB {
+  if (sky.moon) return sky.clouds.lit;
+  const now = lightAt(sky, el);
+  const ref = lightAt(sky, sky.suggested.sun.elevation);
+  const kNow = 1 / Math.max(luma(now), 1e-6);
+  const kRef = 1 / Math.max(luma(ref), 1e-6);
+  const tint = [0, 1, 2].map((i) => 1 + 0.85 * ((now[i] * kNow) / Math.max(ref[i] * kRef, 1e-6) - 1)) as RGB;
+  const lit: RGB = [0, 1, 2].map((i) => sky.clouds.lit[i] * Math.max(tint[i], 0.05) * (0.25 + 0.75 * day)) as RGB;
+  return mixRgb(scaleRgb(sky.clouds.shade, day), lit, 0.12 + 0.88 * smooth(-5, 3, el));
+}
 
 export function buildSceneUniforms(scene: Scene): SceneUniforms {
   const basis = cameraBasis(scene.camera);
@@ -105,7 +124,7 @@ export function buildSceneUniforms(scene: Scene): SceneUniforms {
     moon: sky.moon ? 1 : 0,
     stars: sky.stars * (sky.moon ? 1 : 1 - smooth(-4, 3, el)),
     cloud: [sky.clouds.cover, sky.clouds.softness, sky.clouds.scale, sky.clouds.stretch],
-    cloudLit: scaleRgb(sky.clouds.lit, sky.moon ? 1 : 0.25 + 0.75 * day),
+    cloudLit: cloudLitColor(sky, el, day),
     cloudShade: scaleRgb(sky.clouds.shade, day),
     exposure: sky.exposure,
 

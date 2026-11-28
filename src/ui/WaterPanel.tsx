@@ -8,9 +8,11 @@ interface Props {
   model: WaterModel;
   onToggle: (enabled: boolean) => void;
   onLevel: (level: number) => void;
+  /** A level drag (or key press) ended. */
+  onLevelCommit?: () => void;
 }
 
-export const WaterPanel = memo(function WaterPanel({ model, onToggle, onLevel }: Props) {
+export const WaterPanel = memo(function WaterPanel({ model, onToggle, onLevel, onLevelCommit }: Props) {
   return (
     <Slab title="Water" icon="water" lit={model.enabled} className="slab--water">
       <div className="water-row">
@@ -29,10 +31,11 @@ export const WaterPanel = memo(function WaterPanel({ model, onToggle, onLevel }:
         min={WATER_LEVEL_MIN}
         max={WATER_LEVEL_MAX}
         step={0.005}
-        value={model.level}
+        value={Math.min(WATER_LEVEL_MAX, Math.max(WATER_LEVEL_MIN, model.level))}
         onChange={onLevel}
+        onCommit={onLevelCommit}
         format={formatPercent}
-        hint="Water level: how high the water rises, from the lowest valley to the highest peak. Moving it turns water on."
+        hint="Water level: how high the water rises, as a share of the tallest peak. Moving it turns water on; the camera rises with it."
         testId="water-level"
       />
     </Slab>

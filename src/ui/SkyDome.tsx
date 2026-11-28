@@ -1,19 +1,22 @@
 import { useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 import { SUN_ELEVATION_MAX, SUN_ELEVATION_MIN } from '../scene/constants';
 import type { SunState } from '../scene/types';
-import { azimuthToOffset, domeToSun, sunToDome, wrap360 } from './domeMath';
-import { formatDegrees } from './format';
+import {
+  azimuthToBearing,
+  azimuthToOffset,
+  bearingToAzimuth,
+  CARDINALS,
+  compassPointName,
+  domeToSun,
+  sunToDome,
+  wrap360,
+} from './domeMath';
+import { formatBearing, formatDegrees } from './format';
 import { useSvgId } from './svgId';
 
 /** Glass radius and bezel geometry in viewBox units (the control is 200 x 200). */
 const R = 80;
 const CENTRE = 100;
-const CARDINALS: { label: string; az: number }[] = [
-  { label: 'N', az: 0 },
-  { label: 'E', az: 90 },
-  { label: 'S', az: 180 },
-  { label: 'W', az: 270 },
-];
 
 interface SkyDomeProps {
   sun: SunState;
@@ -58,7 +61,7 @@ export function SkyDome({ sun, cameraYaw, swatch, onSun, onCommit }: SkyDomeProp
   const onKeyDown = (e: KeyboardEvent) => {
     const big = e.shiftKey;
     let next: SunState | null = null;
-    // Right turns the sun clockwise on the dome, which is decreasing azimuth (see domeMath).
+    // Right turns the sun clockwise on the dome: a larger compass bearing, a smaller azimuth (see domeMath).
     if (e.key === 'ArrowRight') next = { ...sun, azimuth: wrap360(sun.azimuth - (big ? 15 : 5)) };
     else if (e.key === 'ArrowLeft') next = { ...sun, azimuth: wrap360(sun.azimuth + (big ? 15 : 5)) };
     else if (e.key === 'ArrowUp')
@@ -71,6 +74,7 @@ export function SkyDome({ sun, cameraYaw, swatch, onSun, onCommit }: SkyDomeProp
     }
   };
 
+  const bearing = azimuthToBearing(sun.azimuth);
   const p = sunToDome(sun, cameraYaw);
   const sx = CENTRE + p.x * R;
   const sy = CENTRE + p.y * R;
@@ -103,6 +107,9 @@ export function SkyDome({ sun, cameraYaw, swatch, onSun, onCommit }: SkyDomeProp
       onPointerCancel={endDrag}
       onLostPointerCapture={endDrag}
     >
+      {/* The bezel and its soft shadow never change, while the compass scale on it turns with the
+          view. Kept apart (and on their own layers, see .dome__bezel), so an orbit redraws only
+          the thin scale, never the blurred shadow or the panel behind it. */}
       <svg className="dome__bezel" viewBox="0 0 200 200" aria-hidden="true">
         <defs>
           <linearGradient id={bezelId} x1="0" y1="0" x2="0" y2="1">
@@ -113,9 +120,11 @@ export function SkyDome({ sun, cameraYaw, swatch, onSun, onCommit }: SkyDomeProp
         </defs>
         <circle cx={CENTRE} cy={CENTRE} r={99} fill={`url(#${bezelId})`} />
         <circle cx={CENTRE} cy={CENTRE} r={98.2} fill="none" stroke="rgba(255,255,255,.12)" strokeWidth="0.8" />
+      </svg>
+      <svg className="dome__scale" viewBox="0 0 200 200" aria-hidden="true">
         <path d={ticks.join('')} stroke="#bdb6a6" strokeOpacity="0.55" strokeWidth="1" strokeLinecap="round" />
         {CARDINALS.map((c) => {
-          const o = azimuthToOffset(c.az, cameraYaw);
+          const o = azimuthToOffset(bearingToAzimuth(c.bearing), cameraYaw);
           return (
             <text
               key={c.label}
@@ -150,8 +159,8 @@ export function SkyDome({ sun, cameraYaw, swatch, onSun, onCommit }: SkyDomeProp
         aria-label="Sun position"
         aria-valuemin={0}
         aria-valuemax={360}
-        aria-valuenow={Math.round(sun.azimuth)}
-        aria-valuetext={`Azimuth ${formatDegrees(sun.azimuth)}, elevation ${formatDegrees(sun.elevation)}`}
+        aria-valuenow={Math.round(bearing) % 360}
+        aria-valuetext={`Bearing ${formatBearing(bearing)} (${compassPointName(bearing)}), elevation ${formatDegrees(sun.elevation)}`}
         onKeyDown={onKeyDown}
         onKeyUp={() => onCommit?.()}
       />

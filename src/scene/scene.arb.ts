@@ -27,7 +27,8 @@ import {
   WATER_LEVEL_MIN,
 } from './constants';
 import { BRUSH_MODES, MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type Scene } from './types';
-import { MAX_STROKE_POINTS, normalizeScene } from './validate';
+import { strokeWork } from '../terrain/brush';
+import { MAX_STROKE_POINTS, MAX_STROKE_WORK, normalizeScene } from './validate';
 
 /** Values of the wrong kind for any field. */
 const wildValue: fc.Arbitrary<unknown> = fc.oneof(
@@ -165,6 +166,7 @@ export function sceneProblems(s: Scene): string[] {
   check(TERRAIN_PRESET_IDS.includes(t.preset), `terrain preset ${t.preset}`);
   check(Array.isArray(t.strokes), 'strokes not an array');
   let total = 0;
+  let work = 0;
   t.strokes.forEach((k, i) => {
     check(keys(k) === 'mode,points,radius,strength', `stroke ${i} keys ${keys(k)}`);
     check(BRUSH_MODES.includes(k.mode), `stroke ${i} mode ${k.mode}`);
@@ -173,8 +175,10 @@ export function sceneProblems(s: Scene): string[] {
     check(Array.isArray(k.points) && k.points.length > 0 && k.points.length % 2 === 0, `stroke ${i} points length`);
     k.points.forEach((p, j) => num(p, 0, HEIGHTMAP_SIZE - 1, 1, `stroke ${i} point ${j}`));
     total += k.points.length / 2;
+    work += strokeWork(k);
   });
   check(total <= MAX_STROKE_POINTS, `total stroke points ${total}`);
+  check(work <= MAX_STROKE_WORK, `total stroke work ${work}`);
 
   check(SKY_PRESET_IDS.includes(s.sky.preset), `sky preset ${s.sky.preset}`);
   num(s.sky.sun.azimuth, 0, 359.9, 10, 'sun azimuth');

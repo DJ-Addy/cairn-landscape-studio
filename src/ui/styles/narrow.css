@@ -1,4 +1,5 @@
-/* ---------- Phone and narrow screens: view, render, share ---------- */
+/* ---------- Phone viewer: view, render, share ----------
+   Touch screens that are small in either orientation (NARROW_QUERY in useMediaQuery.ts). */
 
 .studio--narrow {
   display: flex;
@@ -67,6 +68,12 @@
   grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
   gap: 10px;
+  width: 100%;
+  max-width: 560px;
+  /* As tall as the Render capsule in every state, so the screen above keeps its size when
+     Back replaces Render, and the result lands exactly on the preview's frame guides. */
+  min-height: 48px;
+  margin: 0 auto;
   padding: 0 2px;
 }
 
@@ -100,6 +107,19 @@
   letter-spacing: 0.16em;
 }
 
+/* While rendering, the compact capsule is a gauge: the turning lens, the fill and the LCD
+   percentage. The word would not fit beside the percentage on a 360 px phone; the screen
+   chip already says "Rendering", and the button's accessible name carries the percentage. */
+.render-btn--compact.is-busy .render-btn__text {
+  display: none;
+}
+
+.render-btn--compact.is-busy .render-btn__pct {
+  margin: 0 auto;
+  min-width: 52px;
+  text-align: center;
+}
+
 .phone-note {
   margin: 0;
   padding: 0 8px;
@@ -112,4 +132,57 @@
   display: inline-block;
   margin-right: 6px;
   vertical-align: -2px;
+}
+
+/* A phone on its side: the screen takes the full height on the left, and the title, the
+   Render / PNG / Link buttons and the note stack in a column on the right. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .studio--narrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(148px, 22vw, 196px);
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-areas:
+      'screen top'
+      'screen bar'
+      'screen note';
+    gap: 10px 10px;
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  }
+
+  .studio--narrow > .screen {
+    grid-area: screen;
+  }
+
+  .studio--narrow > .phone-top {
+    grid-area: top;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 6px;
+    min-height: 0;
+    padding: 4px 2px 0;
+  }
+
+  .studio--narrow .phone-top__scene {
+    max-width: 100%;
+  }
+
+  .studio--narrow > .phonebar {
+    grid-area: bar;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 0;
+  }
+
+  .studio--narrow .phonebar .gel--pill {
+    height: 40px;
+  }
+
+  .studio--narrow > .phone-note {
+    grid-area: note;
+    align-self: end;
+    padding: 0 2px;
+    text-align: left;
+    font-size: 11px;
+  }
 }

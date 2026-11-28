@@ -2,8 +2,10 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCENE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
-import type { BrushStroke, Scene } from './types';
-import { MAX_STROKE_POINTS, normalizeScene, scenesEqual } from './validate';
+import { WATER_LEVEL_MAX, WATER_LEVEL_MIN } from './constants';
+import { buildHeightmap, generateBase, strokeWork } from '../terrain';
+import type { BrushMode, BrushStroke, Scene } from './types';
+import { MAX_STROKE_POINTS, MAX_STROKE_WORK, capStrokes, normalizeScene, scenesEqual } from './validate';
 
 /** fc.anything at its wildest: null prototypes, sparse arrays, boxed values, maps, typed arrays… */
 const anythingWild = fc.anything({
@@ -38,6 +40,13 @@ const stroke = (points: number[], extra: Partial<BrushStroke> = {}): BrushStroke
   points,
   ...extra,
 });
+
+/** Splits a flat point list into strokes of `size` dabs. */
+function chunk(points: number[], size: number, mode: BrushMode, radius: number): BrushStroke[] {
+  const out: BrushStroke[] = [];
+  for (let i = 0; i < points.length; i += size * 2) out.push(stroke(points.slice(i, i + size * 2), { mode, radius }));
+  return out;
+}
 
 describe('normalizeScene', () => {
   it('never throws, whatever the input', () => {
@@ -166,7 +175,11 @@ describe('normalizeScene', () => {
     expect(withField('sky.haze', -0.0001).sky.haze).toBe(0);
     expect(Object.is(withField('sky.haze', -0.0001).sky.haze, -0)).toBe(false);
     expect(withField('sky.haze', 0.12345).sky.haze).toBe(0.123);
-    expect(withField('water.level', 0.0006).water.level).toBe(0.001);
+    expect(withField('water.level', 0.31234).water.level).toBe(0.312);
+    expect(withField('water.level', 0).water.level).toBe(WATER_LEVEL_MIN);
+    expect(withField('water.level', 0.0006).water.level).toBe(WATER_LEVEL_MIN);
+    expect(withField('water.level', 1).water.level).toBe(WATER_LEVEL_MAX);
+    expect(withField('water.level', 0.95).water.level).toBe(WATER_LEVEL_MAX);
     expect(withField('camera.distance', 0).camera.distance).toBe(1.1);
     expect(withField('camera.distance', 99).camera.distance).toBe(6);
     expect(withField('camera.distance', 2.34567).camera.distance).toBe(2.346);
@@ -240,6 +253,49 @@ describe('normalizeScene', () => {
 
     const single = withField('terrain.strokes', [stroke(new Array(2 * MAX_STROKE_POINTS + 2).fill(3))]);
     expect(single.terrain.strokes).toEqual([]);
+  });
+
+  it(`caps total replay work at ${MAX_STROKE_WORK} units, dropping the oldest strokes first`, () => {
+    // Smooth dabs with the largest brush are the costliest per point.
+    const big = (n: number, radius = 48): BrushStroke =>
+      stroke(Array.from({ length: n * 2 }, (_, j) => 40 + (j % 170)), { mode: 'smooth', radius });
+    const strokes = [big(100, 47), ...Array.from({ length: 6 }, () => big(100))];
+    const s = withField('terrain.strokes', strokes);
+    const work = s.terrain.strokes.reduce((n, k) => n + strokeWork(k), 0);
+    expect(work).toBeLessThanOrEqual(MAX_STROKE_WORK);
+    expect(s.terrain.strokes.length).toBeLessThan(strokes.length);
+    // The newest strokes survive; the radius-47 stroke at the start is the first to go.
+    expect(s.terrain.strokes.every((k) => k.radius === 48)).toBe(true);
+    expect(normalizeScene(s)).toEqual(s);
+
+    // Strokes that fit are kept as they are (same array).
+    const light = [stroke([1, 2, 3, 4]), stroke([5, 6])];
+    expect(capStrokes(light)).toBe(light);
+    // One stroke over the budget on its own is dropped.
+    expect(withField('terrain.strokes', [big(MAX_STROKE_WORK / 40_000 + 1)]).terrain.strokes).toEqual([]);
+  });
+
+  it('bounds the replay of the costliest stroke list a link can carry', () => {
+    // A crafted 60 000-dab link used to replay for 10 s. Now every brush mode and radius,
+    // packed up to the caps, replays in about 100 ms; the bound here leaves room for slow CI.
+    buildHeightmap({ seed: 1234, preset: 'peaks', strokes: [] }); // warm the base cache and the JIT
+    const timings: string[] = [];
+    let worst = 0;
+    for (const [mode, radius] of [['smooth', 48], ['smooth', 8], ['smooth', 4], ['raise', 16], ['lower', 48], ['raise', 8]] as const) {
+      // 60 000 dabs, all clear of the map edge so none is clipped, in strokes of 100.
+      const points = Array.from({ length: 2 * MAX_STROKE_POINTS }, (_, j) => 30 + ((j * 37) % 196));
+      const s = withField('terrain.strokes', chunk(points, 100, mode, radius));
+      expect(s.terrain.strokes.reduce((n, k) => n + strokeWork(k), 0)).toBeLessThanOrEqual(MAX_STROKE_WORK);
+      const t0 = performance.now();
+      buildHeightmap(s.terrain);
+      const ms = performance.now() - t0;
+      worst = Math.max(worst, ms);
+      timings.push(`${mode} r${radius}: ${s.terrain.strokes.length} strokes, ${ms.toFixed(0)} ms`);
+    }
+    const t0 = performance.now();
+    generateBase(99, 'peaks');
+    console.info(`[scene] worst-case stroke replay: ${timings.join('; ')}; base terrain ${(performance.now() - t0).toFixed(0)} ms`);
+    expect(worst).toBeLessThan(400);
   });
 
   it('survives hostile getters and proxies', () => {

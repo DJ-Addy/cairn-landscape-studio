@@ -25,7 +25,15 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
 
 ## Repo checks to run
 
-1. `npm ci && npm test && npm run build` pass from a clean clone.
+0. Git and deploy. The local branch is `main`, and `.github/workflows/deploy.yml` deploys on
+   every push to `main` (it also accepts `master`). State on Nov 28: one initial commit on
+   `main`; the review fixes made after it are not committed; there is no remote yet. Before
+   Dec 1: commit the current work (honest dates, no backdating; `KIRO_LOG.md` explains the
+   history), create the public GitHub repo, push `main`, set Settings → Pages → Source to
+   "GitHub Actions", and check that the `github-pages` environment's deployment-branch rule
+   allows `main`.
+1. `npm ci && npm test && npm run build` pass from a clean clone, and `npm run e2e` passes on a
+   machine with Chrome or Edge (61 checks on Nov 28).
 2. The deploy workflow is green and the Pages URL works in a private window, on desktop Chrome
    and on a phone (open a shared link; it must show the scene).
 3. The 60-second judge path works on the public URL: open, change preset, change sky, Render,
@@ -36,6 +44,11 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
    screenshots.
 5. README: the live demo URL and `docs/screenshot.png` TODOs are replaced; the feature list is
    current (`node scripts/readme-features.mjs` reports no change).
-6. `.kiro/specs/*/tasks.md`: tasks are ticked only where the work is confirmed working.
+6. `.kiro/specs/*/tasks.md`: tasks are ticked only where the work is confirmed working. On
+   Nov 28 every task is ticked except the ones that need the deployed site or a real phone
+   (export 6.1 and 6.2, app-shell 7.2); tick those after the deploy-day checks above.
 7. `KIRO_LOG.md` has an entry for every build day, written from what actually happened.
 8. The video says what inspired Cairn without showing the original's interface or logo.
+9. The name decision in `product.md` ("Open decision: the name") is made and recorded.
+10. `index.html`: replace the commented-out `og:image` block with the absolute URL of a
+    1200 x 630 image on the deployed site, or leave it out.

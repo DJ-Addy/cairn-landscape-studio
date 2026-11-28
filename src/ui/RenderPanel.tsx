@@ -59,7 +59,9 @@ export const RenderPanel = memo(function RenderPanel({ status, onRender }: Props
         <span>
           {FINAL_RENDER_WIDTH} × {FINAL_RENDER_HEIGHT}
           <span className="render-spec__sep" aria-hidden="true" />
+          <span className="sr-only">, </span>
           {FINAL_RENDER_SAMPLES} samples per pixel
+          <span className="sr-only">, </span>
         </span>
         <span>shadows, haze and reflections</span>
       </p>

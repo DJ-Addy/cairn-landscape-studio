@@ -17,6 +17,17 @@ export interface TerrainPresetDef {
   description: string;
   /** Width of the soft border, as a fraction of the map, over which heights ease down to 0. */
   edge: number;
+  /**
+   * Height of the highest point, in heightmap units (0, 1]. Most presets use the full range;
+   * a low-relief landscape (a sand sea) stays low so its slopes stay gentle and its crests
+   * stay below every material's snow and peak bands.
+   */
+  relief: number;
+  /**
+   * Steepest slope allowed, as world rise over run (the tangent of the angle). When set, the
+   * generator lowers crests until no slope is steeper, as sand slumps to its angle of repose.
+   */
+  talus?: number;
   /** Builds the raw height field for one seed. Any range: generate.ts normalizes it. */
   recipe: (kit: NoiseKit) => TexelField;
 }
@@ -57,6 +68,7 @@ const peaks: TerrainPresetDef = {
   label: 'Peaks',
   description: 'Knife-edged alpine summits on a central massif, cut by deep eroded valleys.',
   edge: 0.11,
+  relief: 1,
   recipe(kit) {
     const body = createSimplexGrad2D(deriveSeed(kit.seed, 101));
     const crest = kit.noise(1);
@@ -76,6 +88,7 @@ const mesa: TerrainPresetDef = {
   label: 'Mesa',
   description: 'Flat-topped tablelands and lone buttes over a desert floor, ringed by cliffs and scree.',
   edge: 0.1,
+  relief: 1,
   recipe(kit) {
     const n = kit.noise(11);
     const jitter = kit.noise(12);
@@ -106,17 +119,22 @@ const dunes: TerrainPresetDef = {
   label: 'Dunes',
   description: 'A sand sea of sinuous wind-built ridges: long gentle windward slopes, sharp lee faces.',
   edge: 0.12,
+  // Low and gentle: crests stay below 0.2, under every material's snow and peak bands (the
+  // lowest, Tundra's drifted snow, starts near 0.24), and slip faces slump to about 29 degrees,
+  // short of every material's cliff band. The dunes are the ridges, not one tall mound.
+  relief: 0.18,
+  talus: 0.55,
   recipe(kit) {
     const [wx, wy] = randomUnit2(kit.rng);
     const meanderNoise = kit.noise(21);
-    const meander = kit.coarse((u, v) => fbm(meanderNoise, u * 1.6, v * 1.6, 3));
+    const meander = kit.coarse((u, v) => fbm(meanderNoise, u * 1.3, v * 1.3, 3));
     const ampNoise = kit.noise(22);
-    const amplitude = kit.coarse((u, v) => 0.4 + 0.6 * (0.5 + 0.5 * fbm(ampNoise, u * 2.4, v * 2.4, 2)), 33);
+    const amplitude = kit.coarse((u, v) => 0.55 + 0.45 * (0.5 + 0.5 * fbm(ampNoise, u * 2.4, v * 2.4, 2)), 33);
     const swellNoise = kit.noise(23);
-    const centre = dome(kit, 0.05, 0.7);
-    const swell = kit.coarse((u, v) => 0.5 + 0.5 * fbm(swellNoise, u * 1.4, v * 1.4, 2), 33);
+    const centre = dome(kit, 0.15, 0.75);
+    const swell = kit.coarse((u, v) => 0.5 + 0.5 * fbm(swellNoise, u * 1.2, v * 1.2, 2), 33);
     // The sand sea thins out towards its margins instead of ending in a bank.
-    const fade = kit.coarse((u, v) => 0.3 + 0.7 * centre(u, v), 33);
+    const fade = kit.coarse((u, v) => 0.65 + 0.35 * centre(u, v), 33);
     const fine = kit.noise(24);
     // Rounded windward slope up to a sharp brink, then a short steep slip face.
     const profile = (s: number, crest: number): number => {
@@ -135,10 +153,10 @@ const dunes: TerrainPresetDef = {
       const sw = swell[i];
       // Three scales, as in real sand seas: great draa ridges, dunes riding on them, and a
       // faint cross-wind set.
-      const draa = profile(along * 2.6 + 0.55 * m, 0.7);
-      const dune = profile(along * 10 + 1.7 * m + 0.22 * fbm(fine, u * 6, v * 6, 2), 0.74);
-      const cross = profile(across * 6 + along * 2.5 + 0.9 * m, 0.62);
-      return (0.2 * sw + 0.4 * draa * (0.45 + 0.55 * sw) + 0.2 * amplitude[i] * dune + 0.04 * cross) * fade[i];
+      const draa = profile(along * 2.2 + 0.5 * m, 0.72);
+      const dune = profile(along * 6.5 + 1.2 * m + 0.18 * fbm(fine, u * 5, v * 5, 2), 0.72);
+      const cross = profile(across * 5 + along * 2 + 0.8 * m, 0.6);
+      return (0.12 * sw + 0.3 * draa + 0.45 * amplitude[i] * dune + 0.05 * cross) * fade[i];
     };
   },
 };
@@ -148,6 +166,7 @@ const archipelago: TerrainPresetDef = {
   label: 'Archipelago',
   description: 'A shallow sea scattered with rugged islands; raise the water to drown the lowlands.',
   edge: 0.1,
+  relief: 1,
   recipe(kit) {
     const n = kit.noise(31);
     const detail = kit.noise(32);
@@ -170,6 +189,7 @@ const canyon: TerrainPresetDef = {
   label: 'Canyon',
   description: 'A high desert plateau cut by winding, stepped gorges and their side canyons.',
   edge: 0.12,
+  relief: 1,
   recipe(kit) {
     const main = kit.noise(41);
     const side = kit.noise(42);

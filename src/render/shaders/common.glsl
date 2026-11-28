@@ -58,6 +58,13 @@ out vec4 fragColor;
 
 const float TEXEL = 2.0 / HMAP_SIZE; // world size of one heightmap texel
 
+// World y of the water surface. Never below 0.004: the ground plane, the tile's flat border
+// and the bottom of the march box all sit at about 0, and a water plane on top of them would
+// z-fight into a glittering frame around the tile.
+float waterLevel() {
+  return max(uWater.y, 0.004);
+}
+
 // ---------------------------------------------------------------- hashing and noise
 
 uint pcgHash(uint v) {

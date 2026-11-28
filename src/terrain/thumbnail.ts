@@ -7,6 +7,12 @@ import { sampleHeight } from './heightfield';
 
 /** Vertical exaggeration, so relief still reads at tile sizes. */
 const EXAGGERATION = 1.3;
+/**
+ * Most the tint may stretch a low map's heights: the tint follows height relative to the
+ * map's highest point, so a low sand sea still runs from lowland to crest colours, but a
+ * nearly flat map is not stretched into noise.
+ */
+const MAX_TINT_STRETCH = 4;
 /** Direction towards the light in image space (x right, y down, z up): upper left, 40° up. */
 const LIGHT = normalize3(-1, -1, 1.19);
 
@@ -29,6 +35,9 @@ export function reliefThumbnail(h: Float32Array, size: number): Uint8ClampedArra
   // Pixel spacing in world units, and heights in world units (exaggerated).
   const dxWorld = (2 * WORLD_HALF) / s;
   const k = (HEIGHT_SCALE * EXAGGERATION) / (2 * dxWorld);
+  let top = 0;
+  for (let i = 0; i < heights.length; i++) if (heights[i] > top) top = heights[i];
+  const stretch = top > 1 / MAX_TINT_STRETCH ? 1 / top : MAX_TINT_STRETCH;
   for (let y = 0; y < s; y++) {
     for (let x = 0; x < s; x++) {
       const c = (y + 1) * w + x + 1;
@@ -39,7 +48,7 @@ export function reliefThumbnail(h: Float32Array, size: number): Uint8ClampedArra
       const lambert = Math.max(0, (-hx * LIGHT[0] - hy * LIGHT[1] + LIGHT[2]) * inv);
       // Soft ambient plus key light; flat ground lands mid-grey, slopes to the light glow.
       const shade = 0.36 + 0.8 * lambert;
-      const [r, g, b] = tint(heights[c]);
+      const [r, g, b] = tint(heights[c] * stretch);
       const o = (y * s + x) * 4;
       out[o] = r * shade;
       out[o + 1] = g * shade;

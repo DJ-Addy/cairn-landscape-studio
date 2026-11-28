@@ -30,6 +30,10 @@ export interface Quality {
   reflMinStep: number;
   cloudOctaves: number;
   bumpOctaves: number;
+  /** Primary march: largest horizontal advance per step, in heightmap texels (thin spires). */
+  marchCap: number;
+  /** Shadow march: largest step near the receiver, world units (grows with distance). */
+  shadowCap: number;
 }
 
 export const PREVIEW_QUALITY: Quality = {
@@ -46,6 +50,8 @@ export const PREVIEW_QUALITY: Quality = {
   reflMinStep: 0.008,
   cloudOctaves: 4,
   bumpOctaves: 2,
+  marchCap: 1.25,
+  shadowCap: 0.03,
 };
 
 export const FINAL_QUALITY: Quality = {
@@ -62,6 +68,8 @@ export const FINAL_QUALITY: Quality = {
   reflMinStep: 0.003,
   cloudOctaves: 6,
   bumpOctaves: 4,
+  marchCap: 1.25,
+  shadowCap: 0.016,
 };
 
 const f = (x: number) => (Number.isInteger(x) ? x.toFixed(1) : String(x));
@@ -77,6 +85,8 @@ function header(q: Quality): string {
     `#define MIN_STEP ${f(q.minStep)}`,
     `#define REFL_K ${f(q.reflK)}`,
     `#define REFL_MIN_STEP ${f(q.reflMinStep)}`,
+    `#define MARCH_CAP ${f(q.marchCap)}`,
+    `#define SHADOW_CAP ${f(q.shadowCap)}`,
     `#define HEIGHT_SCALE ${f(HEIGHT_SCALE)}`,
     `#define HMAP_SIZE ${f(HEIGHTMAP_SIZE)}`,
     '',

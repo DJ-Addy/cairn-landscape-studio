@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { MaterialId } from '../scene/types';
-import { Slab } from './controls';
+import { onRadioGroupKeyDown, Slab } from './controls';
 import type { MaterialModel } from './types';
 
 interface Props {
@@ -12,15 +12,17 @@ export const MaterialPanel = memo(function MaterialPanel({ model, onMaterial }: 
   const current = model.options.find((m) => m.id === model.id);
   return (
     <Slab title="Material" icon="sphere" aside={<span className="slab__note">{current?.label}</span>}>
-      <div className="spheres" role="group" aria-label="Terrain material">
+      <div className="spheres" role="radiogroup" aria-label="Terrain material" onKeyDown={onRadioGroupKeyDown}>
         {model.options.map((m) => {
           const active = m.id === model.id;
           return (
             <button
               key={m.id}
               type="button"
+              role="radio"
+              aria-checked={active}
+              tabIndex={active ? 0 : -1}
               className={active ? 'sphere-btn is-active' : 'sphere-btn'}
-              aria-pressed={active}
               aria-label={m.label}
               data-testid={`material-${m.id}`}
               data-hint={`${m.label}: a terrain material that blends rock, soil and cover by height and slope.`}

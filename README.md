@@ -22,9 +22,11 @@ From a blank visit to a downloaded PNG takes under a minute:
 
 1. Open the URL. A default scene loads already lit, with a live preview.
 2. Pick a terrain preset or randomize, then sculpt with a raise and lower brush.
-3. Drag the sun across a sky dome control and choose a sky preset: dusk, storm or blood moon.
-4. Choose a terrain material, switch water on and set its level.
-5. Press Render. The image resolves from coarse blocks to a clean frame, pass by pass.
+3. Choose a sky preset (dusk, storm or blood moon), then fine-tune the sun by dragging it
+   across the sky dome.
+4. Choose a terrain material and set the water level (the water is on by default).
+5. Press Render. The image resolves from coarse blocks to a clean frame, pass by pass, in
+   exactly the 1280 x 720 frame the preview marks with its corner guides.
 6. Download the PNG, or copy a link that reopens the exact scene.
 
 ## Features
@@ -125,21 +127,35 @@ Spec: [requirements](.kiro/specs/app-shell/requirements.md) · [design](.kiro/sp
 | --- | --- |
 | Drag in the viewport | Orbit the camera (Orbit tool) or sculpt (Raise, Lower, Smooth) |
 | Right-drag or Alt-drag | Orbit the camera with any tool |
-| Mouse wheel | Zoom |
+| Mouse wheel, trackpad pinch | Zoom |
+| One-finger drag, two-finger pinch (touch) | Orbit, zoom |
 | `1` `2` `3` `4` | Orbit, Raise, Lower, Smooth |
-| `[` and `]` | Smaller and larger brush |
-| Arrow keys, `+` and `-` | Orbit and zoom while the viewport has focus |
-| `R` | Render |
-| `Esc` | Cancel the render, or leave a finished one |
-| `Ctrl+Z` | Undo |
-| `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
+| `[` and `]` | Smaller and larger brush (AltGr layouts too) |
+| Arrow keys, `+` and `-` | Orbit and zoom while the viewport has focus (hold Shift for bigger steps) |
+| Arrow keys on the sky dome | Turn the sun around the dome and raise or lower it (Shift for bigger steps) |
+| Drag or arrow keys on the View trackball | Orbit the camera |
+| `R` | Render (again from a finished render) |
+| `Esc` | Cancel the render, leave a finished one, or close the link box |
+| `Ctrl+Z` (`Cmd+Z`) | Undo |
+| `Ctrl+Shift+Z` (`Cmd+Shift+Z`) or `Ctrl+Y` | Redo |
+
+The shortcuts keep working after you pick a Preview quality from its drop-down; only text
+fields keep every key to themselves.
 
 Picking a terrain preset also frames the camera for it (spires low over the water, tablelands
-and gorges from higher up), and picking a sky preset places the sun or moon relative to the
-current view, so every preset looks composed straight away.
+and gorges from higher up, a low close view over the dunes), and Dunes brings Sandstone with
+the water off; switching the water back on over the dunes floods only their troughs. Picking a
+sky preset places the sun or moon relative to the current view, so every preset looks composed
+straight away; fine-tune the sun on the dome afterwards. The dome reads like a compass seen
+from above (N, E, S, W clockwise), with the sun's bearing and elevation below it. Camera moves
+are not undo steps: Undo takes back edits and leaves the view where you put it, and each
+separate drag of a slider or the sun is its own step. The water level runs from 2 % to 80 %,
+and the camera lifts itself to stay above the water.
 
-On a phone, Cairn opens shared scenes in a simple viewer: drag to orbit, pinch to zoom, then
-Render, Download PNG or Copy link. Editing needs a larger screen.
+On a phone, held either way, Cairn opens shared scenes in a simple viewer: drag to orbit,
+pinch to zoom, then Render, Download PNG or Copy link. Editing needs a wider screen: a desktop,
+or a tablet turned sideways. In a narrow or zoomed-in desktop window the full editor stacks
+into one scrolling column.
 
 ## How the renderer works
 
@@ -153,6 +169,10 @@ Render, Download PNG or Copy link. Editing needs a larger screen.
   steps and many samples, so the preview and the final frame cannot drift apart. While you
   orbit or sculpt the preview runs at a fraction of full resolution (75 % by default), and it
   sharpens to full resolution as soon as the view comes to rest.
+- **What you frame is what you render.** The final image is always 1280 x 720. The preview
+  widens its field of view so that the largest 16:9 rectangle of the viewport shows exactly
+  what the render will, marks that rectangle with corner guides, and the render then resolves
+  inside it.
 - **Coarse-to-fine tiles.** A final render draws the frame in tiles at 1/16 resolution
   (16 px blocks), then 1/4 (4 px blocks), then full resolution. Tiles are spread across
   animation frames, so the interface stays responsive and Cancel works at any moment.
@@ -160,9 +180,11 @@ Render, Download PNG or Copy link. Editing needs a larger screen.
   pixel's sample by a sub-pixel offset and adds it into a float accumulation buffer. The
   average is the anti-aliased image, which is read back once and saved as a PNG.
 - **Share links.** The scene (seed, preset, brush strokes, sky, sun, haze, material, water,
-  camera) is JSON, deflated and base64url-encoded into the URL hash (`#scene=...`), which
-  browsers never send to a server. Terrain generation uses only exactly-rounded arithmetic, so
-  the link rebuilds the same landscape in any browser.
+  camera) is JSON, deflated against a fixed preset dictionary and base64url-encoded into the
+  URL hash (`#scene=...`), which browsers never send to a server. Terrain generation uses only
+  exactly-rounded arithmetic, so the link rebuilds the same landscape in any browser. A link
+  that a chat app decorated with a trailing `.` or `)` still opens; one that cannot be read
+  opens the default scene and says so.
 
 ## Run locally
 
@@ -177,6 +199,7 @@ npm run build      # type-check and build the static site into dist/
 npm run preview    # serve dist/ locally
 npm run smoke      # headless smoke test on the real GPU, screenshot in shots/smoke.png
 npm run e2e        # the whole core flow through the real interface, on the real GPU
+node scripts/readme-features.mjs --check   # is the README feature list in step with the specs?
 ```
 
 The smoke test takes options, for example
@@ -185,17 +208,23 @@ The end-to-end test (`scripts/e2e.mjs`) starts its own dev server and drives the
 `data-testid`s: preset, randomize, sculpt, undo and redo, sky dome, the three sky presets,
 haze, material, water, a 1280 x 720 render (checked to pass coarse, medium and full and to
 finish under 20 s), the PNG download (signature and size), the share link reopened in a new
-page and at phone size, and cancelling a render. It prints a JSON summary and exits non-zero
-on any failure; add `--shots` to save screenshots to `shots/`.
+page and at phone size, and cancelling a render. It then checks the details: the render lands
+exactly on the preview's frame guides, undo leaves the camera alone and splits separate sun
+drags, the water Level slider is sound at both ends (no tile-border moat, the camera stays
+above the water), Dunes brings its own look in one undo step, damaged and decorated links,
+the share link's sculpt cap, and the layouts (a phone on its side, a short laptop window, a
+narrow desktop window): 61 checks in all. It prints a JSON summary and exits non-zero on any
+failure; add `--shots` to save screenshots to `shots/`.
 Both scripts use the Chrome or Edge already installed on the machine.
 
 ## Deploy
 
-`.github/workflows/deploy.yml` deploys to GitHub Pages on every push to `main`, and can be run
-by hand from the Actions tab. It runs `npm ci`, `npm test` and `npm run build`, then publishes
-`dist/`. One-time setup: in the repository's Settings → Pages, set Source to
-"GitHub Actions". The build uses relative paths, so it also works on Cloudflare Pages or any
-static host without changes.
+Pushes to `main` deploy: `.github/workflows/deploy.yml` runs on every push to `main` (it also
+accepts `master`) and can be run by hand from the Actions tab. It runs `npm ci`, `npm test` and
+`npm run build`, then publishes `dist/` to GitHub Pages. One-time setup: in the repository's
+Settings → Pages, set Source to "GitHub Actions" (and keep `main` allowed in the
+`github-pages` environment's deployment branches). The build uses relative paths, so it also
+works on Cloudflare Pages or any static host without changes.
 
 ## How Kiro was used
 
@@ -237,7 +266,8 @@ how it was used.
 
 ## Credits
 
-Inspired by Bryce, the 1990s landscape program; Cairn shares no code, artwork or assets with it.
+Inspired by Bryce, the 1990s landscape program; Cairn shares no code, artwork or assets with it,
+and is an independent project, not affiliated with or endorsed by its makers.
 
 ## License
 

@@ -8,6 +8,7 @@ import {
   bytesToBase64Url,
   decodeScene,
   encodeScene,
+  readSceneLink,
   sceneFromLocation,
   sceneToUrl,
 } from './serialize';
@@ -42,11 +43,19 @@ const GOLDEN_SCENE: Scene = {
 /** Raw deflated payloads: valid base64url and valid deflate, arbitrary content inside. */
 const arbDeflatedText = fc.oneof(fc.string(), fc.json(), fc.string({ unit: 'binary' })).map(deflateText);
 
-/** Strings that contain at least one character no encoder ever emits. */
+/** Characters outside every payload alphabet (base64url, base64, padding). */
+const NON_PAYLOAD = /[^A-Za-z0-9_\-+/=]/;
+/** What decodeScene ignores around a payload: anything outside the alphabet at either end. */
+const trimmed = (text: string): string => text.replace(/^[^A-Za-z0-9_\-+/=]+|[^A-Za-z0-9_\-+/=]+$/gu, '');
+
+/** Strings with at least one character no encoder ever emits inside the payload itself. */
 const arbGarbage = fc
   .tuple(fc.string(), fc.constantFrom('!', '.', '~', '*', '$', '%', '#', '&', 'é', '\u0000', '\u{1F5FB}', ' '), fc.string())
   .map(([a, b, c]) => a + b + c)
-  .filter((text) => /[^A-Za-z0-9_\-+/=]/.test(text.trim()));
+  .filter((text) => NON_PAYLOAD.test(trimmed(text)));
+
+/** What chat apps, mail clients and prose glue onto the end of a pasted link. */
+const LINK_TAILS = ['.', ',', ';', ':', ')', ']', '>', "'", '"', '!', '?', '…', ').', '".', ' ', '\n', '\t', ' ', '​', '),', ']]', '>.'];
 
 /** A sculpting session: many strokes, each a short random walk of dab centres. */
 function sculptedScene(strokeCount: number, dabsPerStroke: number, seed = 1): Scene {
@@ -205,6 +214,41 @@ describe('decodeScene on bad input', () => {
     expect(ms).toBeLessThan(2000);
   });
 
+  it('ignores punctuation and whitespace glued onto either end of a link', () => {
+    const s = normalizeScene({ ...GOLDEN_SCENE, terrain: { ...GOLDEN_SCENE.terrain, preset: 'dunes' } });
+    const encoded = encodeScene(s);
+    for (const tail of LINK_TAILS) {
+      expect(decodeScene(encoded + tail), JSON.stringify(tail)).toEqual(s);
+      expect(decodeScene('(' + encoded + tail), JSON.stringify(tail)).toEqual(s);
+      expect(sceneFromLocation({ hash: `#scene=${encoded}${tail}` }), JSON.stringify(tail)).toEqual(s);
+    }
+    // Browsers percent-encode some of these in the address bar.
+    for (const tail of ['%22', '%3E', '%20', '%E2%80%A6', '%29.', '%']) {
+      expect(sceneFromLocation({ hash: `#scene=${encoded}${tail}` }), tail).toEqual(s);
+    }
+    // The frozen links of the first release still open with a tail.
+    expect(decodeScene(`${GOLDEN_PAYLOAD}).`)).toEqual(GOLDEN_SCENE);
+  });
+
+  it('P1 holds with any trailing punctuation: a link and its tail reopen the same scene', () => {
+    fc.assert(
+      fc.property(arbScene, fc.array(fc.constantFrom(...LINK_TAILS), { maxLength: 3 }), (sc, tails) => {
+        expect(decodeScene(encodeScene(sc) + tails.join(''))).toEqual(sc);
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('still rejects a link that was cut short or damaged inside', () => {
+    const encoded = encodeScene(GOLDEN_SCENE);
+    for (const cut of [1, 2, 5, 7, 20, Math.floor(encoded.length / 2)]) {
+      expect(decodeScene(encoded.slice(0, -cut)), `cut ${cut}`).toBeNull();
+    }
+    const mid = Math.floor(encoded.length / 2);
+    expect(decodeScene(`${encoded.slice(0, mid)}.${encoded.slice(mid)}`)).toBeNull();
+    expect(decodeScene(`${encoded.slice(0, mid)} ${encoded.slice(mid)}`)).toBeNull();
+  });
+
   it('tolerates standard base64 and surrounding whitespace', () => {
     const encoded = encodeScene(DEFAULT_SCENE);
     const standard = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4);
@@ -256,6 +300,54 @@ describe('links and locations', () => {
     expect(sceneFromLocation(undefined)).toBeNull();
     vi.stubGlobal('location', undefined);
     expect(sceneFromLocation()).toBeNull();
+  });
+
+  it('readSceneLink tells a missing link from an unreadable one', () => {
+    for (const hash of ['', '#', '#scene', '#other=1', '#scenery=abc', '#view=2&debug']) {
+      expect(readSceneLink({ hash }), hash).toEqual({ status: 'none' });
+    }
+    expect(readSceneLink(undefined)).toEqual({ status: 'none' });
+    vi.stubGlobal('location', undefined);
+    expect(readSceneLink()).toEqual({ status: 'none' });
+
+    const encoded = encodeScene(GOLDEN_SCENE);
+    expect(readSceneLink({ hash: `#scene=${encoded}` })).toEqual({ status: 'ok', scene: GOLDEN_SCENE });
+    expect(readSceneLink({ hash: `#a=1&scene=${encoded})` })).toEqual({ status: 'ok', scene: GOLDEN_SCENE });
+
+    const bad = [
+      '#scene=',
+      '#scene=...',
+      '#scene=garbage!!',
+      '#scene=thisLinkIsBroken!!',
+      `#scene=${encoded.slice(0, -7)}`,
+      `#scene=${encoded.slice(0, Math.floor(encoded.length * 0.6))}`,
+      `#scene=${deflateText('[1,2,3]')}`,
+      `#scene=${deflateText('{"sky":')}`,
+      '#scene=%E0%A4%A',
+    ];
+    for (const hash of bad) {
+      const link = readSceneLink({ hash });
+      expect(link.status, hash).toBe('invalid');
+      if (link.status === 'invalid') expect(link.reason.length, hash).toBeGreaterThan(5);
+    }
+  });
+
+  it('readSceneLink defaults to the page location and never throws', () => {
+    vi.stubGlobal('location', { href: 'https://cairn.example/#scene=broken!', hash: '#scene=broken!' });
+    expect(readSceneLink().status).toBe('invalid');
+    const hostile = {
+      get hash(): string {
+        throw new Error('boom');
+      },
+    };
+    expect(readSceneLink(hostile)).toEqual({ status: 'none' });
+    fc.assert(
+      fc.property(fc.string(), (hash) => {
+        const link = readSceneLink({ hash });
+        expect(['none', 'ok', 'invalid']).toContain(link.status);
+      }),
+      { numRuns: 500 },
+    );
   });
 
   it('sceneFromLocation reads a percent-encoded payload and hash-router prefixes', () => {

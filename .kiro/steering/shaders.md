@@ -17,8 +17,14 @@ times inside the budget on an integrated GPU.
 - Never fork the shader into a preview copy and a final copy, and never add a branch that
   changes shading for one mode only. If the preview looks different from the final frame,
   that is a bug in the step budget, not a reason for a second shader.
-- Allowed differences: fewer march steps, fewer shadow steps and a single centred sample in the
-  preview; more steps and jittered samples in the final render.
+- Allowed differences, all from `PREVIEW_QUALITY` / `FINAL_QUALITY` in `src/render/shaders.ts`
+  and the uniforms: fewer march, refinement, shadow, reflection and AO steps, fewer cloud and
+  bump octaves (the bump slope is normalised so both tilt alike) and a single centred sample in
+  the preview; more steps, a jittered march start (`marchJitter` on `uSeed`) and jittered
+  samples in the final render. Both cap the march's horizontal advance at `MARCH_CAP` (1.25
+  texels), so the preview predicts thin spires the way the final draws them. The preview also
+  sees more of the world around the 16:9 frame (`uTanHalfFov` widened by the frame fit's
+  `fovScale`; see below); inside the frame it shoots exactly the final render's rays.
 
 ## File header
 
@@ -34,22 +40,29 @@ times inside the budget on an integrated GPU.
 
 | Kind | Convention | Examples |
 | --- | --- | --- |
-| Uniforms | `u` + camelCase | `uHeightmap`, `uResolution`, `uCamPos`, `uCamForward`, `uSunDir`, `uHaze`, `uWaterLevel` |
+| Uniforms | `u` + camelCase | `uHeight`, `uImageSize`, `uCamPos`, `uCamFwd`, `uTanHalfFov`, `uSunDir`, `uFog`, `uWater` |
 | Stage inputs and outputs | `v` + camelCase | `vUv` |
-| Constants | `UPPER_SNAKE_CASE` | `HEIGHT_SCALE`, `WORLD_HALF`, `MAX_STEPS` |
-| Functions | camelCase verbs or nouns | `terrainHeight`, `marchTerrain`, `softShadow`, `skyColor`, `applyHaze`, `blendWeights` |
+| Constants | `UPPER_SNAKE_CASE` | `HEIGHT_SCALE`, `HMAP_SIZE`, `MARCH_CAP`, `UNDER_EXT` |
+| Functions | camelCase verbs or nouns | `marchTerrain`, `softShadow`, `skyColor`, `applyHaze`, `blendWeights`, `waterLevel` |
 
 - The renderer keeps one table of uniform names on the TypeScript side; a uniform that is
   declared but never set, or set but never declared, is a bug.
-- World constants (`HEIGHT_SCALE`, `WORLD_HALF`, `HEIGHTMAP_SIZE`, `CAMERA_TARGET_Y`) are
-  injected from `src/scene/constants.ts` when the shader is built. Never retype the numbers.
+- World constants are injected from `src/scene/constants.ts` when the shader is built
+  (`HEIGHT_SCALE`, and `HEIGHTMAP_SIZE` as `HMAP_SIZE`); the camera arrives as uniforms. Never
+  retype those numbers. One exception exists today: the terrain box in `terrain.glsl` is
+  written as x, z in [-1, 1], which holds only while `WORLD_HALF` is 1; if `WORLD_HALF` ever
+  changes, inject it first.
 
 ## Conventions mirrored from `src/scene/math.ts`
 
 The CPU (brush picking, the sun dome, the UI) and the GPU must agree on space:
 
 - Camera ray for ndc (x, y) in [-1, 1]:
-  `normalize(forward + right * ndc.x * tanHalfFov * aspect + up * ndc.y * tanHalfFov)`.
+  `normalize(forward + right * ndc.x * t * aspect + up * ndc.y * t)` with
+  `t = tanHalfFov * fovScale` (`uTanHalfFov` in GLSL, `screenRay(basis, x, y, aspect, fovScale)`
+  on the CPU). The fov is vertical at every aspect, with no portrait special case. The final
+  render uses `fovScale` 1; the preview uses `frameFit(canvasW, canvasH, 1280 / 720).fovScale`,
+  and brush picking passes the same value, so the ring stays under the cursor.
 - Direction towards the sun: `(sin az · cos el, sin el, cos az · cos el)`, angles in degrees.
   Prefer computing it on the CPU with `sunDirection()` and passing it as a uniform.
 - Heightmap lookup: `uv = (world.xz / WORLD_HALF + 1.0) / 2.0`, texture `t = v` (row 0 is
@@ -81,7 +94,7 @@ Frame time is the real budget; step counts are how we hit it.
 | --- | --- | --- |
 | Frame or tile time | under 33 ms per frame at the default preview scale | each animation-frame batch of tiles well under 16 ms, so the UI stays responsive |
 | Whole job | n/a | 1280 x 720, all samples, under 20 s |
-| Samples per pixel | 1, centred | `FINAL_RENDER_SAMPLES` (16), jittered |
+| Samples per pixel | 1, centred | `FINAL_RENDER_SAMPLES` (32), jittered |
 
 - The step limits live as named constants in one place in `src/render/`, preview and final side
   by side. Tune them by measuring on the integrated GPU (`getStats().previewMs`, the final
@@ -93,6 +106,19 @@ Frame time is the real budget; step counts are how we hit it.
   derivatives. An `R32F` heightmap is only linearly filterable with
   `OES_texture_float_linear`: check for it and fall back to `R16F`, which core WebGL2 can
   filter (or to manual bilinear with `texelFetch`).
+
+## Water
+
+- Every water test reads the surface height from `waterLevel()` in `common.glsl`
+  (`max(uWater.y, 0.004)`), never from `uWater.y` directly. The floor keeps the plane above the
+  ground plane, the tile's flat border and the bottom of the march box, which would otherwise
+  z-fight into a glittering frame around the tile.
+- Shoreline foam needs shallow water over a terrain bed and a short sideways distance to the
+  shore, and fades with distance, so a flat bed just under the surface gets none.
+- The eye can be under water (a shared link may place it there; the app's camera guard keeps UI
+  changes above it): the water body is then lit by `underwaterGlow()` from the light reaching
+  the surface, never a black frame, and the surface seen from below shows the sky through
+  Snell's window.
 
 ## Colour and output
 

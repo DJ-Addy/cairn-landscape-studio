@@ -10,9 +10,9 @@ inclusion: always
 | --- | --- | --- |
 | Language | TypeScript 5.7, `strict` | No `any` unless unavoidable, and then with a comment saying why |
 | App | React 19 + Vite 6 | Static output, `base: './'` so the build works under any path |
-| Graphics | WebGL2, one fragment shader | Heightfield ray marcher; see `shaders.md` |
+| Graphics | WebGL2, one ray-march fragment shader | Heightfield ray marcher shared by preview and final render, plus two display-only programs (blocks, composite); see `shaders.md` |
 | Terrain data | `Float32Array` heightmap, 256 x 256 | Edited on the CPU, uploaded to the GPU in patches |
-| Share links | `fflate` deflate + base64url in `#scene=` | The only runtime dependency besides React |
+| Share links | `fflate` deflate (with a frozen preset dictionary) + base64url in `#scene=` | Runtime dependencies are React, fflate and the two bundled fonts (`@fontsource/saira`, `@fontsource/michroma`, SIL OFL 1.1; see app-shell design) |
 | Tests | Vitest 3 + fast-check 4 | Property-based tests for P1 to P4 |
 | Smoke test | `playwright-core` driving the installed Chrome or Edge | Real GPU, no bundled browser download |
 
@@ -26,12 +26,13 @@ spec's design.md; the bundle budget is tight.
 | `npm install` | Install dependencies (CI uses `npm ci`) |
 | `npm run dev` | Vite dev server: `/` (the app), `/render-test.html` (renderer look-dev, add `#final` for a small final render), `/ui-lab.html` (component gallery with mock data) |
 | `npm test` | Run every unit and property test once (`vitest run`) |
-| `npx vitest run src/terrain` | Run one folder's tests |
+| `npx vitest run src/terrain` | Run one folder's tests (the test files and the spec each serves are listed in `structure.md`) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run build` | Type-check, then build the production app into `dist/` (only `index.html` ships) |
 | `npm run preview` | Serve `dist/` locally |
-| `npm run smoke -- --page <path> --out shots/<name>.png` | Start Vite, open the page in headless Chrome on the real GPU, wait for `window.__cairn.ready`, fail on console errors (shader compile errors land there), save a screenshot. Extra flags: `--eval "<js>"`, `--width`, `--height` |
-| `node scripts/readme-features.mjs` | Regenerate the README feature list from `.kiro/specs/*/requirements.md` |
+| `npm run smoke -- --page <path> --out shots/<name>.png` | Start Vite, open the page in headless Chrome on the real GPU, wait for `window.__cairn.ready`, fail on console errors (shader compile errors land there), save a screenshot. Extra flags: `--eval "<js>"`, `--width`, `--height` (default 1440 x 900, mouse only: no touch emulation, so a 390 x 844 smoke run shows the stacked editor, not the phone viewer) |
+| `npm run e2e` | `scripts/e2e.mjs`: starts its own Vite server and drives the real app in the installed Chrome or Edge through its `data-testid`s (61 checks: the core flow, the review fixes, phone and layout cases); `--shots` saves screenshots to `shots/e2e-*.png` |
+| `node scripts/readme-features.mjs` | Regenerate the README feature list from `.kiro/specs/*/requirements.md`; `--check` exits 1 when the list is stale |
 
 `shots/` is git-ignored: put screenshots and throwaway scripts there, never in `src/`.
 
@@ -85,14 +86,15 @@ renders with `take_screenshot`, and confirm there are no external requests with
 
 ## Performance budgets
 
-| What | Budget | How it is checked |
-| --- | --- | --- |
-| Live preview | 30 fps or better on an integrated GPU at the default preview scale | `getStats().previewMs` under 33 ms, read with `--eval` in the smoke test |
-| Final render | 1280 x 720 with shadows, haze and reflections, coarse to fine, under 20 s | `RenderResult.elapsedMs` from `/render-test.html#final` at full size |
-| Terrain generation | Under 50 ms for 256² | Timed in a unit test or a `vite-node` script |
-| Brush dab and patch upload | Well under 4 ms | Timed on `render-test.html` |
-| Production bundle | Under 400 kB of JS gzipped | `npm run build` output |
-| Network | No external requests at runtime: no CDNs, no web fonts, no analytics | Browser MCP `list_network_requests` on the built app |
+| What | Budget | How it is checked | Measured (AMD Radeon integrated GPU, Nov 28) |
+| --- | --- | --- | --- |
+| Live preview | 30 fps or better on an integrated GPU at the default preview scale | `render-test.html#bench` (120 GPU-synced frames); `npm run e2e` orbit check; `getStats().previewMs` | 120-135 fps on `#bench` at 1440 x 900 (7.4-8.3 ms a frame); 59.8 fps while orbiting in the app (the display's rate) |
+| Final render | 1280 x 720 with shadows, haze and reflections, coarse to fine, under 20 s | `npm run e2e` (render through the UI); `render-test.html#final&w=1280&h=720` | 3.9-4.1 s with all 32 samples |
+| First lit frame | Within 3 s on a warm cache | time to `window.__cairn.ready` on the built app | 2.7 s on a fresh browser profile, 0.3 s once Chrome has cached the compiled shaders |
+| Terrain generation | Under 50 ms for 256² | `src/terrain/generate.test.ts` logs the fastest of 7 runs per preset and fails past 100 ms (other test files share the CPU) | 17-36 ms per preset |
+| Brush dab and patch upload | Well under 4 ms | patch upload: `render-test.html#patch` (`patchUploadMs`); dab: timed in Node | patch 0.3-0.6 ms; dab 0.005-0.15 ms (radius 16 to 48, smooth is the slowest) |
+| Production bundle | Under 400 kB of JS gzipped | `npm run build` output | 393.5 kB raw, 131.5 kB gzipped |
+| Network | No external requests at runtime: no CDNs, no externally hosted fonts, no analytics (the two fonts are bundled) | request log of the built app (browser MCP `list_network_requests`, or Playwright) | 0 external requests through boot, copy link, reopen link, render and download |
 
 The target machine class is a mid-range laptop with an integrated GPU (the dev machine has an
 AMD Radeon integrated GPU). Measure there, not on a discrete card.
@@ -105,14 +107,29 @@ AMD Radeon integrated GPU). Measure there, not on a discrete card.
 - A `Scene` is an immutable JSON value. Never mutate one in place; build a new object.
 - `normalizeScene` never throws: it fills gaps from `DEFAULT_SCENE`, clamps, wraps angles and
   snaps quantized fields. Anything loaded from outside (a link, a pasted object) goes through it.
-- Share link: JSON, deflated with fflate, base64url-encoded, in the URL hash as `#scene=...`.
+- Share link: JSON, deflated with fflate against `LINK_DICTIONARY` (a frozen preset
+  dictionary in `src/scene/serialize.ts`: never edit it, or every link already shared stops
+  opening; `GOLDEN_PAYLOAD` in serialize.test.ts pins it), base64url-encoded, in the URL hash
+  as `#scene=...`. Characters outside base64url at either end of the payload are ignored, so a
+  link with a trailing `.` or `)` still opens. Read links with `readSceneLink` (`none`, `ok` or
+  `invalid`), never by parsing the hash by hand. `src/app/urlSync.ts` keeps the address bar's
+  hash on the open scene (`history.replaceState`, 700 ms after the last change).
   Nothing about a scene is ever sent to a server.
+- Undo history (`src/scene/store.ts`): every edit is one entry; a gesture's updates share a
+  `coalesceKey` and the UI calls `endCoalesce()` when the gesture ends. Camera moves are never
+  entries (`history: 'skip'`), and undo and redo keep the live camera.
+- Water: the level is clamped to [`WATER_LEVEL_MIN`, `WATER_LEVEL_MAX`] = [0.02, 0.8]. Any UI
+  change to the water or the camera goes through `keepEyeAboveWater` (`src/app/waterGuard.ts`)
+  in the same update, so the eye stays 0.05 above the water.
 
 ## Hosting and deploy
 
-- GitHub Pages via `.github/workflows/deploy.yml`: on push to `main` (or a manual run) it runs
-  `npm ci`, `npm test`, `npm run build` and deploys `dist/`. Cloudflare Pages also works
-  unchanged because the build is relocatable.
+- GitHub Pages via `.github/workflows/deploy.yml`: on push to `main` (the workflow also
+  accepts `master`) or a manual run, it runs `npm ci`, `npm test`, `npm run build` and deploys
+  `dist/`. One-time setup: Settings → Pages → Source "GitHub Actions". The local branch is
+  `main`; on Nov 28 it holds one initial commit, later work is uncommitted and there is no
+  remote yet (see the git check in `submission.md`). Cloudflare Pages also works unchanged
+  because the build is relocatable.
 - No backend, no accounts, no environment secrets. The app must work in a private window with
   nothing cached.
 

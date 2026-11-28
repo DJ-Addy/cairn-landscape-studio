@@ -64,11 +64,38 @@ export function cameraBasis(cam: CameraState): CameraBasis {
 }
 
 /**
+ * Where a frame of aspect `frameAspect` (width / height) sits inside a viewW x viewH viewport:
+ * the largest such rect, centred. x, y, w and h are in the units of viewW and viewH (y is the
+ * same from the top or the bottom, as the rect is centred).
+ * fovScale = viewH / h is the factor on tanHalfFov that makes the viewport's camera show, inside
+ * that rect, exactly what a frameAspect image with the camera's own fov shows (the final render).
+ */
+export interface FrameFit {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fovScale: number;
+}
+
+export function frameFit(viewW: number, viewH: number, frameAspect: number): FrameFit {
+  const vw = Number.isFinite(viewW) && viewW > 0 ? viewW : 0;
+  const vh = Number.isFinite(viewH) && viewH > 0 ? viewH : 0;
+  if (vw === 0 || vh === 0) return { x: 0, y: 0, w: vw, h: vh, fovScale: 1 };
+  const a = Number.isFinite(frameAspect) && frameAspect > 0 ? frameAspect : vw / vh;
+  // Width-limited when the viewport is narrower than the frame, height-limited otherwise.
+  const w = vw / vh > a ? vh * a : vw;
+  const h = vw / vh > a ? vh : vw / a;
+  return { x: (vw - w) / 2, y: (vh - h) / 2, w, h, fovScale: vh / h };
+}
+
+/**
  * Primary ray through a point on the image plane.
  * ndcX, ndcY in [-1, 1] (x right, y up); aspect = width / height.
- * The fov is the vertical one for landscape frames (aspect >= 1) and the horizontal one for
- * portrait frames, so a tall phone viewport still shows the whole terrain.
- * GLSL mirror: t = aspect < 1 ? tanHalfFov / aspect : tanHalfFov;
+ * The fov is the vertical one at every aspect, widened by fovScale: the live preview passes
+ * frameFit(viewW, viewH, finalAspect).fovScale, so the frame rect inside it shows exactly what
+ * the final render (fovScale 1) shows, on a wide monitor and on a portrait phone alike.
+ * GLSL mirror (main.glsl): t = uTanHalfFov, which the renderer sets to tanHalfFov * fovScale;
  *              dir = normalize(forward + right * ndc.x * t * aspect + up * ndc.y * t)
  */
 export function screenRay(
@@ -76,8 +103,9 @@ export function screenRay(
   ndcX: number,
   ndcY: number,
   aspect: number,
+  fovScale = 1,
 ): { origin: Vec3; dir: Vec3 } {
-  const t = aspect < 1 ? basis.tanHalfFov / aspect : basis.tanHalfFov;
+  const t = basis.tanHalfFov * (Number.isFinite(fovScale) && fovScale > 0 ? fovScale : 1);
   const sx = ndcX * t * aspect;
   const sy = ndcY * t;
   const dir = normalize([

@@ -26,6 +26,25 @@ struct Surface {
 
 const vec3 SNOW = vec3(0.86, 0.89, 0.95);
 
+// Steep faces are textured from the side (biplanar: the two vertical planes, weighted by how
+// squarely the face looks along x or z). Projected straight down, xz barely changes up a cliff
+// and every noise smears into full-height streaks.
+// How much of the side projection a surface with geometric normal n gets.
+float sideAmount(vec3 n) {
+  return 1.0 - smoothstep(0.55, 0.82, n.y);
+}
+
+// Weights of the plane facing x (coordinates z, y) and the plane facing z (x, y).
+vec2 sideWeights(vec3 n) {
+  vec2 a = n.xz * n.xz;
+  a *= a;
+  return a / max(a.x + a.y, 1e-6);
+}
+
+vec4 sideNoise4(vec3 p, vec2 sw, float freq, float offset) {
+  return vnoise4(vec2(p.z, p.y) * freq + offset) * sw.x + vnoise4(vec2(p.x, p.y) * freq + offset + 0.37) * sw.y;
+}
+
 // p: surface point, n: geometric normal, dist: distance from the eye (fades fine detail).
 Surface terrainSurface(vec3 p, vec3 n, float dist, bool detailed) {
   vec2 xz = p.xz;
@@ -33,6 +52,12 @@ Surface terrainSurface(vec3 p, vec3 n, float dist, bool detailed) {
   vec4 big = vnoise4(xz * 3.1 + 5.0);
   vec4 mid = vnoise4(xz * 13.0 + 1.7);
   vec4 fine = vnoise4(xz * 57.0 + 9.1);
+  float side = sideAmount(n);
+  vec2 sw = sideWeights(n);
+  if (side > 0.0) {
+    mid = mix(mid, sideNoise4(p, sw, 13.0, 1.7), side);
+    fine = mix(fine, sideNoise4(p, sw, 57.0, 9.1), side);
+  }
   fine = mix(vec4(0.5), fine, detail);
 
   // Organic band edges: wobble the blend inputs, never the blend itself.
@@ -68,7 +93,7 @@ Surface terrainSurface(vec3 p, vec3 n, float dist, bool detailed) {
 
   // Wet ground along the waterline.
   if (uWater.x > 0.5) {
-    float above = p.y - uWater.y;
+    float above = p.y - waterLevel();
     float wet = 1.0 - smoothstep(0.0, 0.009 + 0.006 * big.b, above);
     albedo *= mix(1.0, 0.55, wet);
     // Only the band above the waterline glistens; the lake bed is lit through the water.
@@ -79,16 +104,43 @@ Surface terrainSurface(vec3 p, vec3 n, float dist, bool detailed) {
 
   vec3 ns = n;
   if (detailed && uLook2.z > 0.0) {
-    // Rock and soil relief below the heightmap's resolution.
-    vec2 q = xz * 26.0;
+    // Rock and soil relief below the heightmap's resolution: an fbm bump, projected from
+    // above on gentle ground and from the side on steep faces (weights wp: top, the plane
+    // facing x, the plane facing z), sampled at its centre, +u and +v in each projection.
+    // One fbm call site in a loop with a uniform bound ((uSlots + 1)^2 = 9): every call is
+    // inlined by the D3D compiler, so one call site keeps the compile time down.
     float e = 0.08;
-    float b0 = fbm(q, uOctaves.y);
-    float bx = fbm(q + vec2(e, 0.0), uOctaves.y);
-    float bz = fbm(q + vec2(0.0, e), uOctaves.y);
+    int oct = uOctaves.y;
+    vec3 wp = vec3(1.0 - side, side * sw.x, side * sw.y);
+    vec3 g = vec3(0.0); // minus the gradient of the bump, world space
+    float b0 = 0.0;
+    int n3 = uSlots + 1;
+    for (int k = 0; k < n3 * n3; k++) {
+      int plane = k / n3;
+      int o = k - plane * n3;
+      float wk = plane == 0 ? wp.x : (plane == 1 ? wp.y : wp.z);
+      if (wk > 0.001) {
+        // (u, v) axes: top (x, z), facing x (z, y), facing z (x, y).
+        vec2 q = plane == 0 ? xz : (plane == 1 ? vec2(p.z, p.y) + 0.165 : vec2(p.x, p.y) + 0.342);
+        q = q * 26.0 + (o == 1 ? vec2(e, 0.0) : (o == 2 ? vec2(0.0, e) : vec2(0.0)));
+        vec3 U = plane == 1 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+        vec3 V = plane == 0 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+        float b = wk * fbm(q, oct);
+        // (b(0) - b(+u)) / e along U plus (b(0) - b(+v)) / e along V.
+        g += b * (o == 0 ? U + V : (o == 1 ? -U : -V)) / e;
+        b0 += o == 0 ? b : 0.0;
+      }
+    }
+    // Every octave adds as much slope as the first, so the relief would get steeper with the
+    // octave count: scale it back to the slope of two octaves, and the value to a mean of 0.5,
+    // so the preview (2 octaves) and the final (4) shade alike, the final just finer.
+    float fo = float(max(oct, 1));
+    g *= sqrt(2.0 / fo);
+    b0 /= 1.0 - exp2(-fo);
     float amp = uLook2.z * 0.45 * detail * (0.25 + 1.2 * w.w + 0.3 * w.z);
-    ns = normalize(n + amp * vec3(b0 - bx, 0.0, b0 - bz) / e);
+    ns = normalize(n + amp * (g - n * dot(g, n)));
     // Crevices in the relief read darker, mostly on rock.
-    albedo *= mix(1.0, 0.62 + 0.8 * b0, detail * (0.25 + 0.75 * w.w) * uLook2.z);
+    albedo *= mix(1.0, 0.62 + 0.8 * b0 * 0.75, detail * (0.25 + 0.75 * w.w) * uLook2.z);
   }
 
   return Surface(albedo, ns, spec, gloss, uLook2.x * (w.z + 0.6 * w.w));

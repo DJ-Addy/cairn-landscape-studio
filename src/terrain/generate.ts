@@ -1,8 +1,9 @@
 /**
- * Base terrain generation: preset recipe -> normalize -> soft border -> normalize again.
+ * Base terrain generation: preset recipe -> normalize -> soft border -> normalize again to the
+ * preset's relief -> (for sand) slopes limited to the angle of repose.
  * Pure and deterministic: same (seed, preset) gives a bit-identical heightmap in any browser.
  */
-import { HEIGHTMAP_SIZE } from '../scene/constants';
+import { HEIGHT_SCALE, HEIGHTMAP_SIZE, WORLD_HALF } from '../scene/constants';
 import type { TerrainPresetId } from '../scene/types';
 import { createNoiseKit } from './kit';
 import { fbm, smoothstep } from './noise';
@@ -59,11 +60,58 @@ export function generateBase(seed: number, preset: TerrainPresetId): Float32Arra
     }
   }
   if (!(peak > 0)) return out;
+  // The highest point lands on the preset's relief (1 for most presets).
+  const relief = def.relief > 0 && def.relief < 1 ? def.relief : 1;
+  for (let i = 0; i < n * n; i++) raw[i] = (raw[i] / peak) * relief;
+  if (def.talus !== undefined && def.talus > 0) {
+    // World rise over run -> heightmap units per texel.
+    limitSlope(raw, n, (def.talus * 2 * WORLD_HALF) / n / HEIGHT_SCALE);
+  }
   for (let i = 0; i < n * n; i++) {
-    const h = raw[i] / peak;
+    const h = raw[i];
     out[i] = h > 1 ? 1 : h < 0 ? 0 : h;
   }
   return out;
 }
 
 const distanceToEdge = (t: number): number => (t < 0.5 ? t : 1 - t);
+
+/**
+ * Lowers heights until no texel stands more than `step` above any of its 8 neighbours (step
+ * times sqrt 2 for a diagonal one): h(p) becomes the minimum over all q of h(q) plus step
+ * times the chamfer distance from q to p. Like sand at its angle of repose, a crest whose lee
+ * is too steep slumps into a straight slip face, while gentler ground keeps its exact height.
+ * Two raster passes compute this exactly for the 3 x 3 chamfer metric. Heights only go down,
+ * so a border at 0 stays at 0.
+ */
+function limitSlope(h: Float64Array, n: number, step: number): void {
+  const diag = step * Math.SQRT2;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      const i = y * n + x;
+      let v = h[i];
+      if (x > 0 && h[i - 1] + step < v) v = h[i - 1] + step;
+      if (y > 0) {
+        const up = i - n;
+        if (h[up] + step < v) v = h[up] + step;
+        if (x > 0 && h[up - 1] + diag < v) v = h[up - 1] + diag;
+        if (x < n - 1 && h[up + 1] + diag < v) v = h[up + 1] + diag;
+      }
+      h[i] = v;
+    }
+  }
+  for (let y = n - 1; y >= 0; y--) {
+    for (let x = n - 1; x >= 0; x--) {
+      const i = y * n + x;
+      let v = h[i];
+      if (x < n - 1 && h[i + 1] + step < v) v = h[i + 1] + step;
+      if (y < n - 1) {
+        const down = i + n;
+        if (h[down] + step < v) v = h[down] + step;
+        if (x < n - 1 && h[down + 1] + diag < v) v = h[down + 1] + diag;
+        if (x > 0 && h[down - 1] + diag < v) v = h[down - 1] + diag;
+      }
+      h[i] = v;
+    }
+  }
+}

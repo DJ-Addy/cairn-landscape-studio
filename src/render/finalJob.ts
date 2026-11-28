@@ -12,6 +12,13 @@
  * stays responsive. Low-resolution passes are paced to a minimum duration so the
  * coarse-to-fine sweep reads on screen even on a fast GPU. Refinement stops early if the
  * time budget would be exceeded.
+ *
+ * Time is counted as active render time: a hidden tab stops requestAnimationFrame and so the
+ * job, and the time the page spends hidden (Page Visibility API) neither uses up the budget nor
+ * shows in elapsedMs. A gap between frames longer than MAX_FRAME_GAP_MS counts as that much: a
+ * page whose frames are throttled without being reported hidden (a background tab in headless
+ * Chrome gets one frame a second) is not rendering. A late frame also halves the per-frame ray
+ * budget, so a GPU that falls behind gets short frames again and its time is counted in full.
  */
 import { applySceneUniforms, type SceneUniforms } from './uniforms';
 import { createTarget, deleteTarget, type Program, type Target } from './gl';
@@ -91,6 +98,18 @@ const MIN_RAYS_PER_FRAME = 6_000;
 const MAX_RAYS_PER_FRAME = 6_000_000;
 /** Frames to wait on a fence before going ahead anyway (a stuck fence must not stall the job). */
 const MAX_FENCE_WAITS = 8;
+/**
+ * Longest gap between two animation frames that counts as render time. A visible page gets a
+ * frame every 7 to 33 ms, and the job keeps its frames short (see SLOW_FRAME_MS); a longer gap
+ * means frames were stopped or throttled (a backgrounded page, a frozen tab).
+ */
+const MAX_FRAME_GAP_MS = 250;
+/** A frame arriving this late after one that drew work halves the per-frame ray budget. */
+const SLOW_FRAME_MS = 100;
+/** Shortest stretch of refinement (in time; at least two samples) a sample cost is measured over. */
+const COST_WINDOW_MS = 300;
+/** Two cost measurements in a row this close (relative) mean the cost has settled. */
+const COST_STABLE = 0.2;
 
 /** Sub-pixel sample positions: pixel centre first, then a low-discrepancy R2 sequence. */
 export function jitter(sample: number): [number, number] {
@@ -106,6 +125,8 @@ export class FinalJob implements RenderJob {
   /** Fraction of the current pass drawn, for the scan line. */
   sweep = -1;
   accum: Target | null = null;
+  /** The finished frame (RGBA, rows top-down), kept for the PNG and to redraw after a context loss. */
+  private image: Uint8ClampedArray | null = null;
 
   private resolveDone!: (r: RenderResult | null) => void;
   private readonly host: JobHost;
@@ -123,14 +144,39 @@ export class FinalJob implements RenderJob {
   private passStart = 0;
   private samplesDone = 0;
   private readonly requestedSamples: number;
+  /** Active time when the current pass started (for its cost). */
   private sampleStart = 0;
+  /**
+   * True once the per-frame ray budget has stopped ramping up during refinement (the GPU made the
+   * job wait or a frame come late, or the budget hit its cap). Samples drawn before that cost
+   * more than later ones.
+   */
+  private rampDone = false;
+  /** Active time and samples done at each refinement pass end since the ramp ended. */
+  private readonly steady: { t: number; n: number }[] = [];
+  /** The previous sample cost measurement (ms), to tell when the cost has settled. */
+  private lastCostMs = 0;
+  /** Progress, and samples done, when the sample target last changed (see progressValue). */
+  private progressBase: number;
+  private progressBaseSamples = 1;
+  private lastProgress = 0;
+  /** Progress and active time when refinement started (the full pass ended). */
+  private readonly refineBase: number;
+  private refineStartMs = -1;
 
-  private readonly t0 = performance.now();
+  /** Active render time up to lastTick (see frame). */
+  private activeMs = 0;
+  private lastTick = performance.now();
+  private inFrame = false;
+  /** Time the page spent hidden since lastTick, and when it was hidden if it still is. */
+  private hiddenMs = 0;
+  private hiddenAt: number | null = null;
   private raf = 0;
   private fence: WebGLSync | null = null;
   private fenceWaits = 0;
   private budget = 60_000;
   private lastFrameFull = false;
+  private drewLastFrame = false;
   private finishedFlag = false;
   private uniformsApplied = false;
 
@@ -141,6 +187,7 @@ export class FinalJob implements RenderJob {
     this.height = opts.height;
     this.targetSamples = opts.samples;
     this.requestedSamples = opts.samples;
+    this.progressBase = this.refineBase = this.passWeight('coarse') + this.passWeight('medium') + this.passWeight('full');
     this.uniforms = uniforms;
     this.maxHeight = maxHeight;
     this.done = new Promise((resolve) => (this.resolveDone = resolve));
@@ -162,7 +209,14 @@ export class FinalJob implements RenderJob {
     this.low16 = createTarget(gl, this.passes[0].w, this.passes[0].h, gl.RGBA8, gl.NEAREST);
     this.low4 = createTarget(gl, this.passes[1].w, this.passes[1].h, gl.RGBA8, gl.NEAREST);
 
-    this.passStart = performance.now();
+    const now = performance.now();
+    this.activeMs = now - this.lastTick;
+    this.lastTick = now;
+    this.passStart = this.sampleStart = this.activeMs;
+    if (typeof document !== 'undefined') {
+      if (document.visibilityState === 'hidden') this.hiddenAt = now;
+      document.addEventListener('visibilitychange', this.onVisibility);
+    }
     this.report();
     this.raf = requestAnimationFrame(this.frame);
   }
@@ -176,6 +230,7 @@ export class FinalJob implements RenderJob {
     if (this.finishedFlag) return;
     this.finishedFlag = true;
     cancelAnimationFrame(this.raf);
+    this.stopClock();
     if (!contextLost) this.releaseWork();
     this.stage = 'cancelled';
     this.sweep = -1;
@@ -189,11 +244,67 @@ export class FinalJob implements RenderJob {
     if (!this.finishedFlag) this.abort(contextLost);
     if (!contextLost) deleteTarget(this.host.gl, this.accum);
     this.accum = null;
+    this.image = null;
   }
 
-  get elapsedMs(): number {
-    return performance.now() - this.t0;
+  /** True for a finished job whose frame can be shown again after a context loss. */
+  get canRestore(): boolean {
+    return this.stage === 'done' && this.image !== null;
   }
+
+  /** The context was lost: its GPU objects are gone (nothing to delete). The finished frame stays in memory. */
+  contextLost(): void {
+    this.accum = null;
+  }
+
+  /** After a context restore, uploads the finished frame again so present() can show it. */
+  restoreImage(): void {
+    const image = this.image;
+    if (this.stage !== 'done' || !image) return;
+    const gl = this.host.gl;
+    const { width, height } = this;
+    // PNG rows run top-down; GL rows bottom-up.
+    const stride = width * 4;
+    const rows = new Uint8Array(image.length);
+    for (let y = 0; y < height; y++) rows.set(image.subarray((height - 1 - y) * stride, (height - y) * stride), y * stride);
+    deleteTarget(gl, this.accum);
+    const target = createTarget(gl, width, height, gl.RGBA8, gl.LINEAR);
+    gl.bindTexture(gl.TEXTURE_2D, target.tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, rows);
+    this.accum = target;
+  }
+
+  /**
+   * Render time so far, in ms: the work in every frame, plus the time between frames while the
+   * page was visible, up to MAX_FRAME_GAP_MS per gap. Time in a hidden tab is left out.
+   */
+  get elapsedMs(): number {
+    const now = performance.now();
+    if (this.inFrame) return this.activeMs + Math.max(0, now - this.lastTick);
+    return this.activeMs + this.visibleGap(now);
+  }
+
+  /** Visible time since lastTick, capped at MAX_FRAME_GAP_MS unless `raw`. */
+  private visibleGap(now: number, raw = false): number {
+    const hidden = this.hiddenMs + (this.hiddenAt !== null ? now - this.hiddenAt : 0);
+    const gap = Math.max(0, now - this.lastTick - hidden);
+    return raw ? gap : Math.min(gap, MAX_FRAME_GAP_MS);
+  }
+
+  private stopClock(): void {
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
+  }
+
+  private readonly onVisibility = (): void => {
+    const now = performance.now();
+    if (document.visibilityState === 'hidden') {
+      if (this.hiddenAt === null) this.hiddenAt = now;
+    } else if (this.hiddenAt !== null) {
+      this.hiddenMs += now - Math.max(this.hiddenAt, this.lastTick);
+      this.hiddenAt = null;
+    }
+  };
 
   private makePass(kind: PassKind, block: number, tw: number, th: number, minMs: number, sample: number): Pass {
     const w = Math.ceil(this.width / block);
@@ -202,29 +313,50 @@ export class FinalJob implements RenderJob {
   }
 
   /**
-   * Share of the progress bar for one pass. Weighted by how long each stage takes on screen
-   * (the low-resolution passes are paced), not by ray count, so the bar moves steadily.
+   * Share of the progress bar for the coarse, medium and full passes. Weighted by how long each
+   * stage takes on screen (the low-resolution passes are paced), not by ray count, so the bar
+   * moves steadily. Refinement shares the rest (0.4 of the bar when samples are requested).
    */
-  private passWeight(pass: Pass): number {
-    const refines = this.targetSamples - 1;
-    if (refines <= 0) return pass.kind === 'coarse' ? 0.13 : pass.kind === 'medium' ? 0.29 : 0.58;
-    if (pass.kind === 'refine') return 0.4 / refines;
-    return pass.kind === 'coarse' ? 0.08 : pass.kind === 'medium' ? 0.17 : 0.35;
+  private passWeight(kind: PassKind): number {
+    if (kind === 'refine') return 0;
+    if (this.requestedSamples <= 1) return kind === 'coarse' ? 0.13 : kind === 'medium' ? 0.29 : 0.58;
+    return kind === 'coarse' ? 0.08 : kind === 'medium' ? 0.17 : 0.35;
   }
 
+  /**
+   * 0..1 over the whole job. Refinement passes share what is left of the bar after the full
+   * pass, evenly. When the sample target changes, the passes still to come share what is left
+   * at that moment, so a re-plan changes how fast the bar moves, never where it is. And as the
+   * time budget ends refinement at the latest, the bar also keeps pace with the time left: on a
+   * GPU too slow for every sample it follows the clock, whatever the forecast says.
+   */
   private progressValue(): number {
     if (this.stage === 'done') return 1;
-    let p = 0;
-    for (let i = 0; i < this.passIndex && i < this.passes.length; i++) p += this.passWeight(this.passes[i]);
     const cur = this.passes[this.passIndex];
-    if (cur) p += (this.passWeight(cur) * this.tileIndex) / (cur.tilesX * cur.tilesY);
+    const curFrac = cur ? this.tileIndex / (cur.tilesX * cur.tilesY) : 0;
+    let p = 0;
+    if (this.passIndex < 3) {
+      for (let i = 0; i < this.passIndex; i++) p += this.passWeight(this.passes[i].kind);
+      if (cur) p += this.passWeight(cur.kind) * curFrac;
+    } else {
+      const left = this.targetSamples - this.progressBaseSamples;
+      const since = this.samplesDone - this.progressBaseSamples + curFrac;
+      p = left > 0 ? this.progressBase + ((1 - this.progressBase) * since) / left : this.progressBase;
+      const span = this.opts.timeBudgetMs - this.refineStartMs;
+      if (this.refineStartMs >= 0 && span > 0) {
+        const byTime = Math.min(1, Math.max(0, this.elapsedMs - this.refineStartMs) / span);
+        p = Math.max(p, this.refineBase + (1 - this.refineBase) * byTime);
+      }
+    }
     return Math.min(p, 0.999);
   }
 
   private report(): void {
+    // Never backwards, whatever the re-planning does.
+    this.lastProgress = Math.max(this.lastProgress, this.progressValue());
     const p: RenderProgress = {
       stage: this.stage,
-      progress: this.progressValue(),
+      progress: this.lastProgress,
       samples: this.samplesDone,
       targetSamples: this.targetSamples,
       elapsedMs: this.elapsedMs,
@@ -236,18 +368,41 @@ export class FinalJob implements RenderJob {
     }
   }
 
-  private frame = (now: number): void => {
+  private frame = (): void => {
     if (this.finishedFlag) return;
+    // Active clock: the gap since the last frame counts while the page was visible, up to
+    // MAX_FRAME_GAP_MS (a hidden tab gets no frames, and that wait must not eat the budget);
+    // the work in a frame always counts.
+    const start = performance.now();
+    const gap = this.visibleGap(start, true);
+    this.activeMs += Math.min(gap, MAX_FRAME_GAP_MS);
+    // A late frame after one that drew: the GPU (or the browser) is falling behind, or the page
+    // is throttled. Draw less per frame either way; the budget grows back while frames keep up.
+    if (gap > SLOW_FRAME_MS && this.drewLastFrame) {
+      this.budget = Math.max(MIN_RAYS_PER_FRAME, this.budget * 0.5);
+      if (this.passes[this.passIndex]?.kind === 'refine') this.rampDone = true;
+    }
+    this.drewLastFrame = false;
+    this.lastTick = start;
+    this.hiddenMs = 0;
+    if (this.hiddenAt !== null) this.hiddenAt = start;
+    this.inFrame = true;
     this.raf = requestAnimationFrame(this.frame);
     try {
-      this.step(now);
+      this.step(this.activeMs);
     } catch (err) {
       // A shader that fails to build, or a lost allocation: give up cleanly, back to the preview.
       console.error('[cairn] final render failed', err);
       this.abort(this.host.gl.isContextLost());
+    } finally {
+      const end = performance.now();
+      this.activeMs += Math.max(0, end - this.lastTick);
+      this.lastTick = end;
+      this.inFrame = false;
     }
   };
 
+  /** One frame of work; `now` is the active clock (ms) at the start of the frame. */
   private step(now: number): void {
     const gl = this.host.gl;
     if (gl.isContextLost()) return;
@@ -263,6 +418,7 @@ export class FinalJob implements RenderJob {
       const status = gl.getSyncParameter(this.fence, gl.SYNC_STATUS);
       if (status !== gl.SIGNALED && ++this.fenceWaits < MAX_FENCE_WAITS) {
         this.budget = Math.max(MIN_RAYS_PER_FRAME, this.budget * 0.8);
+        if (this.passes[this.passIndex]?.kind === 'refine') this.rampDone = true;
         // Still draw to the canvas: the browser only refreshes sync status for a context that
         // presents frames, so skipping the draw here could wait on the fence forever.
         this.host.present(this);
@@ -272,10 +428,11 @@ export class FinalJob implements RenderJob {
       this.fence = null;
       this.fenceWaits = 0;
       if (this.lastFrameFull) this.budget = Math.min(MAX_RAYS_PER_FRAME, this.budget * 1.3);
+      if (this.budget >= MAX_RAYS_PER_FRAME) this.rampDone = true;
     }
 
     // The reveal starts when the program is ready, so a slow first compile does not eat the pacing.
-    if (!this.uniformsApplied) this.passStart = now;
+    if (!this.uniformsApplied) this.passStart = this.sampleStart = now;
     this.prepareProgram(program);
     let rays = 0;
     let limitedByBudget = false;
@@ -301,6 +458,7 @@ export class FinalJob implements RenderJob {
       }
     }
     this.lastFrameFull = limitedByBudget;
+    this.drewLastFrame = rays > 0;
 
     const pass = this.passes[this.passIndex];
     if (pass) {
@@ -402,26 +560,65 @@ export class FinalJob implements RenderJob {
     this.passIndex++;
     this.tileIndex = 0;
     this.passStart = now;
-    if (pass.kind === 'full' || pass.kind === 'refine') {
+    const t = this.elapsedMs;
+    const passMs = t - this.sampleStart;
+    this.sampleStart = t;
+    if (pass.kind === 'full') {
+      this.samplesDone = 1;
+      this.refineStartMs = t;
+      // A paced full pass says nothing about the GPU; one that overran its pacing does.
+      this.planRefinement(passMs > pass.minMs * 1.25 ? passMs : 0, false);
+    } else if (pass.kind === 'refine') {
       this.samplesDone = pass.sample + 1;
-      this.planRefinement(pass.kind === 'refine' ? performance.now() - this.sampleStart : 0);
-      this.sampleStart = performance.now();
+      this.planRefinement(passMs, true);
     }
   }
 
   /**
-   * Sets the sample target from the time left and the cost of the last sample (so it can rise
-   * again once the per-frame budget has ramped up), then queues the next refinement pass.
+   * Queues the next refinement pass, or stops, and re-plans the sample target.
+   *
+   * The job stops as soon as the time left is less than one more sample costs. The target (the
+   * "n of m" readout) is re-planned only from a settled sample cost: while the per-frame ray
+   * budget ramps up each sample is cheaper than the one before, and a target planned from them
+   * would be cut and then raised again (the readout jumping 2/8, 3/21, 4/30). So the cost is
+   * measured only after the ramp, over the latest stretch of at least COST_WINDOW_MS and two
+   * samples (samples that finish within one display frame would read as free), and the target
+   * moves only when two measurements in a row agree, down by two samples or more, up by three
+   * or more (noise in the cost must not make the readout flicker).
    */
-  private planRefinement(lastSampleMs: number): void {
-    if (lastSampleMs > 0) {
-      const remainingMs = this.opts.timeBudgetMs - this.elapsedMs;
-      const affordable = this.samplesDone + Math.max(0, Math.floor(remainingMs / lastSampleMs));
-      this.targetSamples = Math.max(this.samplesDone, Math.min(this.requestedSamples, affordable));
+  private planRefinement(sampleMs: number, refine: boolean): void {
+    const done = this.samplesDone;
+    const t = this.elapsedMs;
+    let costMs = 0;
+    if (refine && this.rampDone) {
+      this.steady.push({ t, n: done });
+      for (let i = this.steady.length - 2; i >= 0; i--) {
+        const s = this.steady[i];
+        if (t - s.t >= COST_WINDOW_MS && done - s.n >= 2) {
+          costMs = (t - s.t) / (done - s.n);
+          this.steady.splice(0, i); // older entries are not needed any more
+          break;
+        }
+      }
     }
-    if (this.samplesDone < this.targetSamples) {
-      this.passes.push(this.makePass('refine', 1, 256, 64, 0, this.samplesDone));
+    const settled = costMs > 0 && this.lastCostMs > 0 && Math.abs(costMs - this.lastCostMs) <= COST_STABLE * this.lastCostMs;
+    if (costMs > 0) this.lastCostMs = costMs;
+    const remainingMs = this.opts.timeBudgetMs - t;
+    if (remainingMs < Math.max(sampleMs, costMs)) {
+      this.setTarget(done);
+    } else if (settled) {
+      const next = Math.min(this.requestedSamples, done + Math.floor(remainingMs / costMs));
+      if (next <= this.targetSamples - 2 || next >= this.targetSamples + 3) this.setTarget(next);
     }
+    if (done < this.targetSamples) this.passes.push(this.makePass('refine', 1, 256, 64, 0, done));
+  }
+
+  /** Changes the sample target; the progress bar keeps its position (see progressValue). */
+  private setTarget(n: number): void {
+    if (n === this.targetSamples) return;
+    this.progressBase = Math.min(this.progressValue(), 0.999);
+    this.progressBaseSamples = this.samplesDone;
+    this.targetSamples = n;
   }
 
   private complete(): void {
@@ -457,7 +654,9 @@ export class FinalJob implements RenderJob {
 
     this.finishedFlag = true;
     cancelAnimationFrame(this.raf);
+    this.stopClock();
     this.releaseWork();
+    this.image = pixels;
     this.stage = 'done';
     this.sweep = -1;
     const elapsedMs = this.elapsedMs;

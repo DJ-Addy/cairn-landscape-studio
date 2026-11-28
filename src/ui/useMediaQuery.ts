@@ -12,5 +12,9 @@ export function useMediaQuery(query: string): boolean {
   );
 }
 
-/** Below this width the studio becomes a view-only phone layout. */
-export const NARROW_QUERY = '(max-width: 759px)';
+/**
+ * The view-only phone viewer: a touch screen that is small in either orientation (a phone held
+ * upright or sideways, a small tablet upright). A mouse or trackpad window never gets it, however
+ * narrow or zoomed: it keeps every edit control in the stacked editor (studio.css) instead.
+ */
+export const NARROW_QUERY = '(pointer: coarse) and (max-width: 940px), (pointer: coarse) and (max-height: 500px)';

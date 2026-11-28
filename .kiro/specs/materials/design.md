@@ -56,24 +56,31 @@ Swatches are CSS radial gradients built from the layer colours, designed for a r
 
 ### Water
 
-- The plane sits at world `y = level · HEIGHT_SCALE` across the whole terrain when `water.enabled`.
+- The plane sits at world `y = level · HEIGHT_SCALE` across the whole terrain when `water.enabled`. Every water test reads it through `waterLevel()` in `common.glsl`, which never goes below world y 0.004: the ground plane, the tile's flat border and the bottom of the march box all sit at about 0, and water on top of them would z-fight into a glittering frame around the tile. The level range itself starts at 0.02 for the same reason and stops at 0.8, above which only a few summits stay dry and the default view would be under water.
 - Primary ray: intersect the plane analytically and compare with the terrain hit distance; the nearer wins.
 - On a water hit: reflect the ray about the (slightly perturbed) normal and march it once against the terrain, else shade the sky; mix with a deep-water colour by Schlick's Fresnel; apply haze by the total distance.
-- The shoreline is where terrain height crosses the level; a thin wet-sand band from the shore layer may soften it.
+- The shoreline is where terrain height crosses the level; a wet band on the ground just above the water darkens it. Foam needs shallow water, a terrain bed and a short sideways distance to the shore, and fades with distance, so a flat bed just under the surface gets none.
+- Under water (an eye below the level): the water body glows with a preset-tinted colour lit only by the light reaching the surface (`underwaterGlow`), brighter looking up and darker with depth, so a night dive is dim, not black; terrain fades into it as silhouettes; the surface seen from below shows the sky through Snell's window (refraction at 1.333) and a mirror of the depths outside it.
 - Preview and final use the same code; the preview gives the reflected march a smaller step budget.
+
+### Water from the interface (`src/app`)
+
+- The level slider spans [`WATER_LEVEL_MIN`, `WATER_LEVEL_MAX`] = [0.02, 0.8], and moving it also switches the water on.
+- `withWaterSwitched` (`src/app/presetViews.ts`): switching the water on when the level would cover the preset's highest point brings it in at the preset's lagoon level instead (only Dunes has one, 0.08).
+- `keepEyeAboveWater` (`src/app/waterGuard.ts`) runs in the same `updateScene` as every water change, terrain preset and camera move made from the UI (and as a history-skip follow-up after undo and redo, which keep the live camera): it raises the pitch, and the distance if ever needed, so the eye stays `EYE_WATER_MARGIN` (0.05) above the water, on the share link's grid.
 
 ## Data Models
 
 ```ts
 interface MaterialState { id: MaterialId }              // 'alpine' | 'sandstone' | 'basalt' | 'tundra' | 'moonstone'
-interface WaterState    { enabled: boolean; level: number } // level in [0, 1]
+interface WaterState    { enabled: boolean; level: number } // level in [WATER_LEVEL_MIN, WATER_LEVEL_MAX] = [0.02, 0.8]
 ```
 
 ## Error Handling
 
 - `blendWeights` clamps its inputs, so NaN-free finite inputs always give valid weights; equal or inverted thresholds fall back to a hard step through the guarded ramp instead of dividing by zero.
 - Unknown material ids and out-of-range levels are fixed by `normalizeScene` before they reach the renderer.
-- Water planes at level 0 or 1 are valid (a dry map, a flooded map) and must not produce artefacts at the map edges.
+- Old links with a water level outside [0.02, 0.8] (such as 0 or 1) still open: `normalizeScene` clamps the level into range. The shader's `waterLevel()` floor keeps any level clear of the tile border.
 
 ## Testing Strategy
 
@@ -83,4 +90,6 @@ interface WaterState    { enabled: boolean; level: number } // level in [0, 1]
 | Band behaviour | `src/materials/blend.test.ts` | Low flat ground is mostly shore, high flat ground mostly high, vertical faces mostly cliff, for every material |
 | Material table | `src/materials/materials.test.ts` | Five materials, every id defined, colours finite and in range, thresholds ordered |
 | GLSL mirror | review rule in `.kiro/steering/shaders.md` | `blend.ts` and the GLSL blend change together; P4 runs on every save of `src/materials/` via the property-tests hook |
+| Water guard and Dunes water | `src/app/appLogic.test.ts` | A 400-run property: any camera and water come out with the eye above the water, on the normalize grid, moved no more than needed; water switched on over Dunes floods its troughs |
 | Look | smoke-test screenshots | Each material on the default scene, water on and off, reflections visible in the final render |
+| In the app | `npm run e2e` | Material pick with undo and redo; water toggle; the level slider at both ends (no tile-border moat in the preview or the downloaded PNG at 0.02; at 0.8 the eye stays above the water after tilting and zooming down); Dunes water lagoons |

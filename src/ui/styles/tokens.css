@@ -23,7 +23,9 @@
   /* Warm parchment ink */
   --ink: #ebe5d6;
   --ink-2: #b9b2a3;
-  --ink-3: #847e72;
+  /* ink-3 is for small text a user must read: 5:1 or better on the slab metal. ink-4 is
+     decoration only (separators, engraving), never text. */
+  --ink-3: #aaa395;
   --ink-4: #5e5a53;
 
   /* Glows */

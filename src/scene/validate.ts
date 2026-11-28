@@ -7,6 +7,7 @@
  * the link round-trip be an exact equality: normalizeScene(normalizeScene(x)) deep-equals
  * normalizeScene(x) for every x.
  */
+import { strokeWork } from '../terrain/brush';
 import {
   BRUSH_RADIUS_MAX,
   BRUSH_RADIUS_MIN,
@@ -44,10 +45,23 @@ import {
 } from './types';
 
 /**
- * Most dab centres (x, y pairs) a scene may carry across all strokes. Past this, the oldest
- * strokes are dropped first so the most recent sculpting survives.
+ * Most dab centres (x, y pairs) a scene may carry across all strokes. This bounds the size of
+ * a link and of the decoded JSON.
  */
 export const MAX_STROKE_POINTS = 60_000;
+
+/**
+ * Most replay work (strokeWork in src/terrain/brush.ts, in units of one raise texel update,
+ * about 5 ns) a scene may carry across all strokes. Opening a link, undo and redo all replay
+ * every stroke over the base terrain, so this bounds how long they can block the page: the
+ * worst stroke list a link can carry replays in about 100 ms on a laptop CPU (measured for
+ * every mode and radius; validate.test.ts times the costliest ones). Ordinary sculpting stays far
+ * below it: a raise stroke across the whole map with a 16-texel brush costs about 64 000
+ * units, and one with the largest smooth brush about a million.
+ *
+ * Past either cap the oldest strokes are dropped first, so the most recent sculpting survives.
+ */
+export const MAX_STROKE_WORK = 20_000_000;
 
 /** Grid steps per unit for the quantized fields. */
 const ANGLE_STEPS = 10; // 0.1 degree
@@ -109,14 +123,19 @@ function normalizeStroke(x: unknown): BrushStroke | null {
   };
 }
 
-/** Keeps the newest strokes whose dab centres fit in MAX_STROKE_POINTS. */
-function capStrokes(strokes: BrushStroke[]): BrushStroke[] {
-  let total = 0;
+/**
+ * The newest strokes that fit in both MAX_STROKE_POINTS and MAX_STROKE_WORK, oldest dropped
+ * first. Returns the same array when everything fits. The strokes must be normalized.
+ */
+export function capStrokes(strokes: readonly BrushStroke[]): BrushStroke[] {
+  let points = 0;
+  let work = 0;
   for (let i = strokes.length - 1; i >= 0; i--) {
-    total += strokes[i].points.length / 2;
-    if (total > MAX_STROKE_POINTS) return strokes.slice(i + 1);
+    points += strokes[i].points.length / 2;
+    work += strokeWork(strokes[i]);
+    if (points > MAX_STROKE_POINTS || work > MAX_STROKE_WORK) return strokes.slice(i + 1);
   }
-  return strokes;
+  return strokes as BrushStroke[];
 }
 
 function normalizeTerrain(x: unknown): TerrainState {

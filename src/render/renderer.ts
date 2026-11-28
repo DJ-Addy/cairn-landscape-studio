@@ -9,6 +9,7 @@ import {
   HEIGHT_SCALE,
   HEIGHTMAP_SIZE,
 } from '../scene/constants';
+import { frameFit, type FrameFit } from '../scene/math';
 import type { BrushMode, DirtyRect, Scene } from '../scene/types';
 import { FinalJob, type JobHost, type RenderJob, type RenderProgress } from './finalJob';
 import { checkProgram, checkShader, createProgram, createShader, createTarget, deleteTarget, Program, toHalf, type Target } from './gl';
@@ -26,6 +27,7 @@ import { applyBrushUniforms, applySceneUniforms, buildSceneUniforms, type BrushC
 
 export type { RenderJob, RenderProgress, RenderResult } from './finalJob';
 export type { BrushCursor } from './uniforms';
+export type { FrameFit } from '../scene/math';
 
 export interface FinalRenderOptions {
   width?: number;
@@ -33,8 +35,9 @@ export interface FinalRenderOptions {
   samples?: number;
   onProgress?: (p: RenderProgress) => void;
   /**
-   * Cairn extension: wall-clock budget for the whole job. Refinement samples that would not
-   * fit are dropped. Defaults to 18 s (the PRD allows 20 s for 1280 x 720).
+   * Cairn extension: time budget for the whole job, in active render time (time while the page
+   * is hidden does not count; see FinalJob). Refinement samples that would not fit are dropped.
+   * Defaults to 18 s (the PRD allows 20 s for 1280 x 720).
    */
   timeBudgetMs?: number;
 }
@@ -46,6 +49,8 @@ export const DEFAULT_PREVIEW_SCALE = 0.75;
 /** Cap on preview pixels so high-DPI screens keep their frame rate. */
 const MAX_PREVIEW_PIXELS = 1_150_000;
 const DEFAULT_TIME_BUDGET_MS = 18_000;
+/** Aspect of the final render, which the preview frames for (see frameFit). */
+const FINAL_ASPECT = FINAL_RENDER_WIDTH / FINAL_RENDER_HEIGHT;
 /** Backdrop behind a letterboxed render (display-referred sRGB). */
 const BACKDROP: [number, number, number] = [0.063, 0.066, 0.075];
 
@@ -201,6 +206,16 @@ export class CairnRenderer {
     return { previewMs: this.previewMs };
   }
 
+  /**
+   * Where the final render's frame (FINAL_RENDER_WIDTH x FINAL_RENDER_HEIGHT) sits on the canvas,
+   * in CSS pixels relative to the canvas element. The preview is always drawn so that this rect
+   * shows exactly what the final render will show (its fovScale), and the render and result
+   * views occupy exactly this rect, so pressing Render keeps the framing in place.
+   */
+  getFrameFit(): FrameFit {
+    return frameFit(this.canvas.clientWidth, this.canvas.clientHeight, FINAL_ASPECT);
+  }
+
   // ------------------------------------------------------------------ preview
 
   /**
@@ -243,6 +258,9 @@ export class CairnRenderer {
       this.previewUniformsVersion = this.uniformsVersion;
     }
     applyBrushUniforms(p, this.brush);
+    // Widen the camera so the final render's frame rect inside the canvas shows exactly the
+    // final image (frameFit); the area around it shows more of the same view.
+    gl.uniform1f(p.loc('uTanHalfFov'), this.uniforms.tanHalfFov * frameFit(cw, ch, FINAL_ASPECT).fovScale);
     gl.uniform1f(p.loc('uMaxHeight'), this.maxHeight);
     gl.uniform2f(p.loc('uImageSize'), pw, ph);
     gl.uniform1f(p.loc('uPixelScale'), 1);
@@ -282,6 +300,7 @@ export class CairnRenderer {
 
   startFinalRender(opts: FinalRenderOptions = {}): RenderJob {
     if (this.job) this.endJob(false);
+    this._mode = 'preview';
     const gpu = this.gpu;
     const gl = this.gl;
     const maxSize = gpu ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) : 4096;
@@ -418,7 +437,11 @@ export class CairnRenderer {
     return p;
   }
 
-  /** Draws a job's image letterboxed on the canvas, with the scan line while passes run. */
+  /**
+   * Draws a job's image letterboxed on the canvas, with the scan line while passes run. The image
+   * fills the frame rect (frameFit) with no margin: the same rect the preview frames, so the
+   * render resolves exactly over the view the user composed.
+   */
   private present(job: FinalJob): void {
     const gpu = this.gpu;
     const gl = this.gl;
@@ -432,12 +455,9 @@ export class CairnRenderer {
     gl.clearColor(BACKDROP[0], BACKDROP[1], BACKDROP[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    const margin = Math.round(Math.min(cw, ch) * 0.03);
-    const availW = Math.max(1, cw - 2 * margin);
-    const availH = Math.max(1, ch - 2 * margin);
-    const s = Math.min(availW / job.width, availH / job.height);
-    const vw = Math.max(1, Math.round(job.width * s));
-    const vh = Math.max(1, Math.round(job.height * s));
+    const fit = frameFit(cw, ch, job.width / job.height);
+    const vw = Math.max(1, Math.round(fit.w));
+    const vh = Math.max(1, Math.round(fit.h));
     const vx = Math.round((cw - vw) / 2);
     const vy = Math.round((ch - vh) / 2);
     gl.viewport(vx, vy, vw, vh);
@@ -593,14 +613,20 @@ export class CairnRenderer {
 
   private onContextLost = (e: Event): void => {
     e.preventDefault();
-    if (this.job) {
-      const job = this.job;
-      this.job = null;
-      job.dispose(true);
+    const job = this.job;
+    if (job && this._mode === 'result' && job.canRestore) {
+      // A finished render stays the result: its pixels live in memory, and the restore shows them again.
+      job.contextLost();
+    } else {
+      if (job) {
+        // A render in progress cannot survive: it resolves null and the app returns to the preview.
+        this.job = null;
+        job.dispose(true);
+      }
+      this._mode = 'preview';
     }
     this.gpu = null;
     this.timerQuery = null;
-    this._mode = 'preview';
   };
 
   private onContextRestored = (): void => {
@@ -609,11 +635,23 @@ export class CairnRenderer {
       this.gpu = this.createGpu();
       this.previewUniformsVersion = -1;
       this.framesDrawn = 0;
-      this.renderPreview();
     } catch (err) {
       console.error('[cairn] could not restore the WebGL context', err);
       this.gpu = null;
+      return;
     }
+    const job = this.job;
+    if (this._mode === 'result' && job) {
+      try {
+        job.restoreImage();
+        this.present(job);
+        return;
+      } catch (err) {
+        console.error('[cairn] could not show the finished render again', err);
+      }
+    }
+    if (!job) this._mode = 'preview';
+    this.renderPreview();
   };
 }
 

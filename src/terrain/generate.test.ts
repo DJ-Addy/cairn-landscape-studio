@@ -1,8 +1,9 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { HEIGHTMAP_SIZE } from '../scene/constants';
+import { HEIGHT_SCALE, HEIGHTMAP_SIZE, WORLD_HALF } from '../scene/constants';
 import { TERRAIN_PRESET_IDS, type TerrainPresetId } from '../scene/types';
 import { generateBase } from './generate';
+import { sampleHeight } from './heightfield';
 import { TERRAIN_PRESETS } from './presets';
 
 const N = HEIGHTMAP_SIZE;
@@ -23,7 +24,7 @@ describe('generateBase', () => {
     );
   });
 
-  it('returns 256² finite heights normalized to the full [0, 1] range', () => {
+  it("returns 256² finite heights in [0, 1] that span the preset's relief", () => {
     fc.assert(
       fc.property(seedArb, presetArb, (seed, preset) => {
         const h = generateBase(seed, preset);
@@ -36,10 +37,45 @@ describe('generateBase', () => {
           if (v < lo) lo = v;
           if (v > hi) hi = v;
         }
-        return lo === 0 && hi === 1;
+        const { relief, talus } = TERRAIN_PRESETS[preset];
+        // Slumping to the angle of repose can only lower the highest crest a little.
+        return lo === 0 && (talus === undefined ? hi === Math.fround(relief) : hi <= Math.fround(relief) && hi > 0.85 * relief);
       }),
       { numRuns: 20 },
     );
+  });
+
+  it('builds Dunes as a low sand sea: gentle slopes, no crest high enough for any snow or peak band', () => {
+    const { relief, talus } = TERRAIN_PRESETS.dunes;
+    expect(talus).toBeDefined();
+    // Steepest slope the shader can see, as 1 - normal.y with its 1.25-texel central differences.
+    const texelWorld = (2 * WORLD_HALF) / N;
+    let steepest = 0;
+    for (const seed of [1, 7, 42, 1234, 2718, 9001, 0xdeadbeef]) {
+      const h = generateBase(seed, 'dunes');
+      let hi = 0;
+      let ridges = 0;
+      for (let y = 2; y < N - 2; y++) {
+        for (let x = 2; x < N - 2; x++) {
+          const i = y * N + x;
+          hi = Math.max(hi, h[i]);
+          const e = 1.25 / N;
+          const u = (x + 0.5) / N;
+          const v = (y + 0.5) / N;
+          const gx = (sampleHeight(h, u + e, v) - sampleHeight(h, u - e, v)) * HEIGHT_SCALE;
+          const gz = (sampleHeight(h, u, v + e) - sampleHeight(h, u, v - e)) * HEIGHT_SCALE;
+          const run = 2 * 1.25 * texelWorld;
+          steepest = Math.max(steepest, 1 - run / Math.hypot(gx, run, gz));
+          // A crest texel: higher than both neighbours along x or along y by a visible step.
+          if ((h[i] > h[i - 2] + 0.004 && h[i] > h[i + 2] + 0.004) || (h[i] > h[i - 2 * N] + 0.004 && h[i] > h[i + 2 * N] + 0.004)) ridges++;
+        }
+      }
+      expect(hi, `seed ${seed}`).toBeLessThanOrEqual(Math.fround(relief));
+      expect(hi, `seed ${seed}`).toBeLessThan(0.2); // tundra's drifted snow starts above 0.24 (plus noise)
+      expect(ridges / (N * N), `seed ${seed}: a field of ridges, not one mound`).toBeGreaterThan(0.01);
+    }
+    // About 30 degrees, sand's angle of repose; every material's cliff band starts above 0.2.
+    expect(steepest).toBeLessThan(0.16);
   });
 
   it('gives different terrain for different seeds', () => {
@@ -48,7 +84,8 @@ describe('generateBase', () => {
       const b = generateBase(2, preset);
       let diff = 0;
       for (let i = 0; i < a.length; i++) diff += Math.abs(a[i] - b[i]);
-      expect(diff / a.length, preset).toBeGreaterThan(0.02);
+      // Relative to the preset's relief: a low sand sea differs by less in absolute terms.
+      expect(diff / a.length / TERRAIN_PRESETS[preset].relief, preset).toBeGreaterThan(0.02);
     }
   });
 
@@ -115,6 +152,24 @@ describe('generateBase', () => {
     const h = generateBase(3, 'nope' as TerrainPresetId);
     expect(identical(h, generateBase(3, 'peaks'))).toBe(true);
   });
+
+  // The budget is 50 ms per preset on the dev machine (measured alone: 14-37 ms, fastest of
+  // seven). A wall-clock assertion shares the CPU with the other test files running in
+  // parallel, so this guards against regressions with 2x headroom; the log shows the real cost.
+  it('generates every preset fast enough for the 50 ms budget (fastest of seven interleaved runs)', () => {
+    const best: Record<string, number> = Object.fromEntries(TERRAIN_PRESET_IDS.map((id) => [id, Infinity]));
+    for (const id of TERRAIN_PRESET_IDS) generateBase(77, id); // warm up the JIT
+    for (let round = 0; round < 7; round++) {
+      for (const id of TERRAIN_PRESET_IDS) {
+        const t0 = performance.now();
+        generateBase(1234 + round, id);
+        best[id] = Math.min(best[id], performance.now() - t0);
+      }
+    }
+    const times = Object.fromEntries(Object.entries(best).map(([id, ms]) => [id, Math.round(ms * 10) / 10]));
+    console.log(`[terrain] generateBase, fastest of 7 (ms): ${JSON.stringify(times)}`);
+    for (const id of TERRAIN_PRESET_IDS) expect(best[id], id).toBeLessThan(100);
+  }, 30_000);
 
   it('labels and describes every preset', () => {
     expect(Object.keys(TERRAIN_PRESETS).sort()).toEqual([...TERRAIN_PRESET_IDS].sort());

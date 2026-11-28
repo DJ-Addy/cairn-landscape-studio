@@ -8,11 +8,15 @@
  * The store does not normalize what it is given (that would rebuild the stroke arrays on
  * every slider tick and defeat reference checks). Callers keep values in range using
  * src/scene/constants.ts; anything that leaves the app goes through normalizeScene.
+ *
+ * The camera is not part of undo: looking around is not an edit. An update that changes only
+ * the camera never records an undo entry, and undo and redo restore everything in a snapshot
+ * except the camera, which keeps its live value.
  */
 import { useRef, useSyncExternalStore } from 'react';
 import { DEFAULT_SCENE } from './defaults';
-import { sceneFromLocation } from './serialize';
-import type { Scene } from './types';
+import { readSceneLink, sceneFromLocation } from './serialize';
+import type { CameraState, Scene } from './types';
 import { normalizeScene, scenesEqual } from './validate';
 
 /** Most undo entries kept; older ones are forgotten. */
@@ -21,9 +25,15 @@ export const HISTORY_LIMIT = 200;
 export const COALESCE_WINDOW_MS = 800;
 
 export interface UpdateOptions {
-  /** 'push' (default) records an undo entry; 'skip' changes the scene without touching history. */
+  /**
+   * 'push' (default) records an undo entry; 'skip' changes the scene without touching history
+   * (camera moves). An update that changes nothing but the camera is always a 'skip'.
+   */
   history?: 'push' | 'skip';
-  /** Consecutive pushes with the same key within COALESCE_WINDOW_MS share one undo entry. */
+  /**
+   * Consecutive pushes with the same key share one undo entry while each comes within
+   * COALESCE_WINDOW_MS of the last, until endCoalesce() closes the group (end of the gesture).
+   */
   coalesceKey?: string;
 }
 
@@ -80,6 +90,20 @@ export function getHistory(): HistoryState {
   return historyState;
 }
 
+/** True when a and b differ in nothing but the camera. */
+function onlyCameraDiffers(a: Scene, b: Scene): boolean {
+  return scenesEqual(a, { ...b, camera: a.camera });
+}
+
+function sameCamera(a: CameraState, b: CameraState): boolean {
+  return a === b || (a.yaw === b.yaw && a.pitch === b.pitch && a.distance === b.distance && a.fov === b.fov);
+}
+
+/** A history snapshot as it is restored: everything from the snapshot, the camera from live. */
+function withLiveCamera(snapshot: Scene, live: Scene): Scene {
+  return sameCamera(snapshot.camera, live.camera) ? snapshot : { ...snapshot, camera: live.camera };
+}
+
 export function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {
@@ -96,9 +120,9 @@ export function updateScene(recipe: (s: Scene) => Scene, opts: UpdateOptions = {
   const next = recipe(current);
   if (next === current || scenesEqual(next, current)) return;
 
-  if (opts.history === 'skip') {
-    group = null;
-  } else {
+  // A skipped update leaves the open group alone: the camera easing on during a slider drag
+  // must not split the drag into two undo steps.
+  if (opts.history !== 'skip' && !onlyCameraDiffers(next, current)) {
     const now = Date.now();
     const key = opts.coalesceKey;
     const merges =
@@ -118,22 +142,42 @@ export function setScene(scene: Scene, opts?: UpdateOptions): void {
   updateScene(() => scene, opts);
 }
 
-export function undo(): void {
-  const previous = past.pop();
-  if (previous === undefined) return;
-  future.push(current);
-  current = previous;
+/**
+ * Closes the open coalescing group, so the next update with the same coalesceKey starts a new
+ * undo entry. Call it when a drag or slider gesture ends (pointerup, change, blur): two sun
+ * drags in quick succession are then two undo steps.
+ */
+export function endCoalesce(): void {
   group = null;
-  emit();
 }
 
-export function redo(): void {
-  const next = future.pop();
-  if (next === undefined) return;
-  past.push(current);
-  current = next;
+/**
+ * Moves the newest entry of `from` onto the scene (the camera keeps its live value) and the
+ * current scene onto `to`. Entries that would change nothing once the live camera is kept
+ * are dropped on the way. Returns whether anything changed, history flags included.
+ */
+function step(from: Scene[], to: Scene[]): boolean {
+  const before = from.length;
+  for (let entry = from.pop(); entry !== undefined; entry = from.pop()) {
+    const restored = withLiveCamera(entry, current);
+    if (restored === current || scenesEqual(restored, current)) continue;
+    to.push(current);
+    current = restored;
+    return true;
+  }
+  return from.length !== before;
+}
+
+/** Steps back one edit. The camera stays where it is. */
+export function undo(): void {
   group = null;
-  emit();
+  if (step(past, future)) emit();
+}
+
+/** Steps forward one undone edit. The camera stays where it is. */
+export function redo(): void {
+  group = null;
+  if (step(future, past)) emit();
 }
 
 export function useScene(): Scene {
@@ -180,14 +224,20 @@ export function useHistory(): HistoryState {
 /**
  * Opens the scene from a #scene= link pasted into an already open tab (a hash change does
  * not reload the page). The load is one undo entry. A hash that holds the current scene,
- * such as one the app wrote itself, is ignored. Returns a function that stops listening.
+ * such as one the app wrote itself, is ignored. A #scene= link that cannot be read leaves the
+ * scene as it is and calls onInvalid, so the app can say so. Returns a function that stops
+ * listening.
  */
-export function listenForSceneLinks(): () => void {
+export function listenForSceneLinks(onInvalid?: () => void): () => void {
   const target = (globalThis as { window?: Window }).window;
   if (target === undefined) return () => {};
   const onHashChange = (): void => {
-    const linked = sceneFromLocation();
-    if (linked !== null && !scenesEqual(linked, normalizeScene(current))) setScene(linked);
+    const link = readSceneLink();
+    if (link.status === 'invalid') {
+      onInvalid?.();
+    } else if (link.status === 'ok' && !scenesEqual(link.scene, normalizeScene(current))) {
+      setScene(link.scene);
+    }
   };
   target.addEventListener('hashchange', onHashChange);
   return () => target.removeEventListener('hashchange', onHashChange);

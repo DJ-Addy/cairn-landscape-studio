@@ -5,9 +5,10 @@ void main() {
   vec2 pix = (floor(gl_FragCoord.xy) + uJitter) * uPixelScale;
   vec2 ndc = pix / uImageSize * 2.0 - 1.0;
   float aspect = uImageSize.x / uImageSize.y;
-  // The fov is vertical for landscape frames and horizontal for portrait ones (a phone), so a
-  // tall viewport still sees the whole terrain. Mirrors screenRay in src/scene/math.ts.
-  float thf = aspect < 1.0 ? uTanHalfFov / aspect : uTanHalfFov;
+  // The fov is vertical at every aspect. uTanHalfFov is already widened by the frame fit's
+  // fovScale in the live preview (1 in the final render), so the 16:9 frame rect inside the
+  // preview shows exactly the final image. Mirrors screenRay in src/scene/math.ts.
+  float thf = uTanHalfFov;
   vec3 rd = normalize(uCamFwd + uCamRight * (ndc.x * thf * aspect) + uCamUp * (ndc.y * thf));
 
   float groundT;

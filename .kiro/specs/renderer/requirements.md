@@ -27,7 +27,7 @@ _Traces to PRD: Technical approach, "The live preview uses the same shader with 
 #### Acceptance Criteria
 
 1. THE SYSTEM SHALL draw the preview and every final-render pass with the same fragment shader source.
-2. WHEN the preview and the final render show the same scene THE SYSTEM SHALL differ only in step counts, sample count and resolution, never in shading.
+2. WHEN the preview and the final render show the same scene THE SYSTEM SHALL differ only in quality settings (step counts, noise octaves, shadow precision), sample count and jitter, resolution, and the preview's wider view around the frame (Requirement 2.7), never in shading.
 
 ### Requirement 2: Live preview at 30 fps
 
@@ -43,6 +43,7 @@ _Traces to PRD: Live preview, "Orbit and zoom at 30 fps or better on an integrat
 4. WHEN the user chooses a preview scale THE SYSTEM SHALL render the preview at that fraction of the device pixels (`setPreviewScale`, 0.25 to 1) and upscale it to fill the viewport.
 5. WHEN the canvas is resized or moved to a screen with a different pixel ratio THE SYSTEM SHALL match the canvas resolution to its client size times `devicePixelRatio` (`resize`).
 6. WHEN asked for stats THE SYSTEM SHALL report the recent preview frame time in milliseconds (`getStats().previewMs`).
+7. WHILE the preview's canvas has a different shape from the 1280 x 720 final frame THE SYSTEM SHALL widen the preview's field of view by `frameFit(...).fovScale`, so the largest centred 16:9 rect of the canvas (`getFrameFit()`) shows exactly what the final render shows, with more of the same world around it.
 
 ### Requirement 3: Ray-marched terrain with shadows
 
@@ -77,11 +78,11 @@ _Traces to PRD: Progressive render, "A 1280 x 720 frame ... resolves coarse to f
 #### Acceptance Criteria
 
 1. WHEN the user starts a render THE SYSTEM SHALL freeze a copy of the scene and the heightmap, so later edits do not change the job.
-2. WHEN a render job runs THE SYSTEM SHALL draw the frame in tiles at 1/16 linear resolution, then 1/4, then full resolution, then add jittered samples per pixel into a float accumulation buffer until `FINAL_RENDER_SAMPLES` is reached.
+2. WHEN a render job runs THE SYSTEM SHALL draw the frame in tiles at 1/16 linear resolution, then 1/4, then full resolution, then add jittered samples per pixel into a float accumulation buffer until `FINAL_RENDER_SAMPLES` (32) is reached or another sample would overrun the job's time budget (`timeBudgetMs`, 18 s of active render time by default), and report the samples it reached.
 3. WHEN each pass completes THE SYSTEM SHALL show its result immediately, with the blocks of the coarse passes visible until finer tiles replace them.
 4. WHEN a render job runs on an integrated GPU THE SYSTEM SHALL complete a 1280 x 720 frame with all samples in under 20 seconds.
-5. WHILE a job runs THE SYSTEM SHALL report progress through `onProgress` with the stage, overall progress (0 to 1), samples done, target samples and elapsed milliseconds.
-6. WHILE the job is running or showing its result THE SYSTEM SHALL show the render letterboxed to the job's aspect ratio in the viewport.
+5. WHILE a job runs THE SYSTEM SHALL report progress through `onProgress` with the stage, overall progress (0 to 1, never decreasing), samples done, target samples and elapsed milliseconds of active render time (time in a hidden tab is not counted, and a stalled gap between frames counts at most 250 ms).
+6. WHILE the job is running or showing its result THE SYSTEM SHALL show the render in exactly the frame rect the preview marks (`getFrameFit()`), so pressing Render keeps the subject the same size in the same place.
 
 ### Requirement 6: Responsive and cancellable
 
@@ -118,4 +119,4 @@ _Traces to PRD: Goals, "The core loop works end to end in desktop Chrome on a mi
 1. WHEN WebGL2 is not available THE SYSTEM SHALL report it through `CairnRenderer.isSupported()` returning false, and the constructor SHALL throw an `Error` with a human-readable message.
 2. IF a shader fails to compile or link THEN THE SYSTEM SHALL log the shader name and info log with `console.error` and set `window.__cairn = { ready: false, error }`.
 3. IF the float accumulation buffer is not supported THEN THE SYSTEM SHALL fall back to a supported format and still finish the render.
-4. IF the WebGL context is lost THEN THE SYSTEM SHALL stop drawing without throwing and tell the user to reload the page.
+4. IF the WebGL context is lost THEN THE SYSTEM SHALL stop drawing without throwing, cancel a render in progress back to the preview, and keep a finished result; WHEN the context is restored THE SYSTEM SHALL rebuild its GPU state and show the preview, or the kept result, again.

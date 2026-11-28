@@ -14,6 +14,8 @@ export interface TerrainPresetOption {
   description: string;
   /** Data URL of a shaded-relief thumbnail at the current seed, once computed. */
   thumbnail?: string;
+  /** Replaces the hint's "Starts afresh at this seed." when the preset also changes the look. */
+  note?: string;
 }
 
 export interface SkyPresetOption {
@@ -97,6 +99,17 @@ export interface HistoryModel {
   canRedo: boolean;
 }
 
+/**
+ * Where the final render's frame sits in the viewport, in CSS pixels from the viewport's top
+ * left. The live preview is drawn so that this rectangle shows exactly what Render produces.
+ */
+export interface FrameRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface ToastModel {
   id: number;
   text: string;
@@ -117,6 +130,8 @@ export interface StudioModel {
   linkFallback: string | null;
   /** Milliseconds per preview frame, shown in the status strip. */
   previewMs: number | null;
+  /** The final render's frame in the viewport, for the frame guides (none before layout). */
+  frame?: FrameRect | null;
 }
 
 export interface StudioActions {
@@ -128,6 +143,8 @@ export interface StudioActions {
   onSun(sun: SunState): void;
   /** The sun drag ended; lets the app close its coalesced history entry. */
   onSunCommit?(): void;
+  /** A slider gesture on a scene value (haze, water level) ended; closes its undo step. */
+  onSliderCommit?(): void;
   onSkyPreset(id: SkyPresetId): void;
   onHaze(haze: number): void;
   onMaterial(id: MaterialId): void;

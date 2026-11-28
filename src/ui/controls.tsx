@@ -2,7 +2,16 @@
  * Tactile building blocks: indicator beads, glossy gel buttons, recessed sliders,
  * the rocker switch, LCD readouts, keycaps and the engraved panel slab.
  */
-import { useId, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import {
+  memo,
+  useEffect,
+  useId,
+  useRef,
+  type ButtonHTMLAttributes,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { Icon, type IconName } from './icons';
 
 export type Tone = 'amber' | 'cyan';
@@ -119,7 +128,12 @@ interface SliderProps {
   disabled?: boolean;
 }
 
-export function Slider({
+/**
+ * Memoized: a panel that re-renders on every camera frame (the Sky panel follows the view) must
+ * not touch its sliders, or React re-applies the range input's attributes and the browser
+ * repaints it on every frame of an orbit.
+ */
+export const Slider = memo(function Slider({
   label,
   value,
   min,
@@ -136,6 +150,22 @@ export function Slider({
   disabled,
 }: SliderProps) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  /** True while a key is held on the slider: its key-up ends the gesture, not each step. */
+  const keyHeld = useRef(false);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    // React's onChange is the native input event; the native change event fires once a
+    // drag is released (or a step is taken from the keyboard), which is the gesture's end.
+    const onNativeChange = () => {
+      if (!keyHeld.current) commit.current?.();
+    };
+    el.addEventListener('change', onNativeChange);
+    return () => el.removeEventListener('change', onNativeChange);
+  }, []);
   const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
   const style = { '--fill': `${Math.max(0, Math.min(100, pct))}%` } as CSSProperties;
   return (
@@ -145,11 +175,13 @@ export function Slider({
           {icon && <Icon name={icon} size={13} />}
           {label}
         </label>
-        <output htmlFor={id} className="slider__value">
+        {/* The input already announces its value (aria-valuetext), so this one stays silent. */}
+        <output htmlFor={id} className="slider__value" aria-hidden="true">
           {format(value)}
         </output>
       </div>
       <input
+        ref={input}
         id={id}
         className="slider__input"
         type="range"
@@ -162,11 +194,42 @@ export function Slider({
         data-testid={testId}
         aria-valuetext={format(value)}
         onChange={(e) => onChange(Number(e.currentTarget.value))}
+        onKeyDown={() => {
+          keyHeld.current = true;
+        }}
+        onKeyUp={() => {
+          keyHeld.current = false;
+          onCommit?.();
+        }}
         onPointerUp={onCommit}
-        onKeyUp={onCommit}
+        onBlur={() => {
+          keyHeld.current = false;
+          onCommit?.();
+        }}
       />
     </div>
   );
+});
+
+/**
+ * Keyboard for a group of role="radio" buttons (WAI-ARIA radio group): the arrow keys, Home
+ * and End move to another option and pick it. Put it on the element with role="radiogroup";
+ * give the checked radio tabIndex 0 and the others -1, so Tab enters and leaves the group once.
+ */
+export function onRadioGroupKeyDown(e: KeyboardEvent<HTMLElement>): void {
+  const radios = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'));
+  const i = radios.indexOf(document.activeElement as HTMLElement);
+  if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+  const n = radios.length;
+  let next: number;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (i + 1) % n;
+  else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (i - 1 + n) % n;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = n - 1;
+  else return;
+  e.preventDefault();
+  radios[next].focus();
+  radios[next].click();
 }
 
 export function Rocker({

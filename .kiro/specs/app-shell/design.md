@@ -35,11 +35,13 @@ type Tool = 'orbit' | 'raise' | 'lower' | 'smooth';           // keys 1 to 4, in
 interface StudioModel {
   terrain: TerrainModel; sculpt: SculptModel; sky: SkyModel; material: MaterialModel;
   water: WaterModel; view: ViewModel; history: HistoryModel; render: RenderStatus;
-  toast: ToastModel | null; linkFallback: string | null; previewMs: number | null;
+  toast: ToastModel | null;         // { id, text, tone?: 'ok' | 'info' }
+  linkFallback: string | null; previewMs: number | null;
+  frame?: FrameRect | null;         // the final frame's rect in the viewport, for the guides
 }
 interface StudioActions {
   onTerrainPreset; onRandomize; onTool; onBrushRadius; onBrushStrength;
-  onSun; onSunCommit?; onSkyPreset; onHaze; onMaterial; onWaterToggle; onWaterLevel;
+  onSun; onSunCommit?; onSliderCommit?; onSkyPreset; onHaze; onMaterial; onWaterToggle; onWaterLevel;
   onOrbit; onResetView; onPreviewScale; onRender; onCancelRender; onDownload; onCopyLink;
   onBackToEdit; onUndo; onRedo; onDismissLinkFallback;
 }
@@ -49,17 +51,23 @@ interface StudioActions {
 
 ### Store (`src/scene/store.ts`)
 
-`getScene`, `subscribe`, `useScene`, `useSceneSelector`, `updateScene(recipe, { history, coalesceKey })`, `setScene`, `undo`, `redo`, `useHistory`, `initialScene`. Consecutive updates with the same `coalesceKey` within 800 ms merge into one undo entry (slider and sun drags). A new edit after an undo clears the redo stack.
+`getScene`, `subscribe`, `useScene`, `useSceneSelector`, `updateScene(recipe, { history, coalesceKey })`, `setScene`, `endCoalesce`, `undo`, `redo`, `useHistory`, `initialScene`, `listenForSceneLinks`. Consecutive updates with the same `coalesceKey`, each within 800 ms of the last, merge into one undo entry until `endCoalesce()` closes the group; the UI calls it when a drag or slider gesture ends, so two separate sun drags are two undo steps. Camera moves are not undo steps: they use `history: 'skip'`, an update that changes only the camera never records history, and undo and redo restore everything but the camera, which keeps its live value. A new edit after an undo clears the redo stack.
 
 ### Layout
 
-- **Desktop studio** (≥ 768 px wide, fine pointer): a title bar with the Cairn mark, undo and redo; the viewport in the centre; a tool rail (orbit, raise, lower, smooth, brush size and strength); side panels for Terrain (preset tiles with relief thumbnails, Randomize), Sky (dome, preset tiles, haze), Material (spheres) and Water (switch, level); a render bar with the Render button, progress, Cancel, Download PNG and Copy link; a status strip with preview frame time and preview scale. The arrangement is Cairn's own.
-- **Phone viewer** (narrow viewport or coarse pointer): the viewport full-width, one-finger orbit, and a bottom bar with Render, Download PNG and Copy link; a one-line note that editing needs a larger screen.
+- **Desktop studio** (any viewport except the phone viewer's; three columns above 900 x 540 CSS px, below that the same editor stacked in one scrolling column with the 16:9 screen first, so a narrow or 200 %-zoomed desktop window keeps every control): a top bar with the Cairn wordmark, the scene title, Undo, Redo and Copy link; a left rack with Terrain (preset tiles with relief thumbnails, Randomize, the seed), Sculpt (Orbit, Raise, Lower and Smooth, brush size and strength), Material (spheres) and Water (switch, level); the bevelled screen in the centre with the live preview, the frame guides, the render progress chip with Cancel, and the result tray with Download PNG, Copy link and Back to editing; a right rack with Sky & Light (dome, compass readout, preset tiles, haze), View (trackball, turn and tilt readout, Reset view, Preview quality) and Render (the button and the render spec); and a hint strip along the bottom that explains whatever is under the pointer or focused, with the preview status (resolution share and fps) at its end. The arrangement is Cairn's own.
+- **Height tiers** (three-column studio, `src/ui/styles/studio.css`): at 890, 760, 700, 620 and 600 px tall the panels tighten (smaller captions, terrain presets as captioned chips, a sky dome sized with the window, the seed readout hidden) so every control stays on screen without scrolling a panel down to 541 px tall; Render sits at the foot of the right rack, never sticky over another control; a fading chevron shows only while a rack actually overflows. From 1500 x 1000 the racks widen, and from 2200 x 1300 the racks, top bar and hint strip are zoomed 1.3x (never the screen).
+- **Frame guides** (`src/ui/FrameGuides.tsx`, `src/ui/styles/frame.css`): in the idle phase the preview is dimmed outside the rect from `getFrameFit()`, with amber corner marks and a "1280 × 720" tag; the engine re-reads the rect on every resize. The render and the result fill exactly that rect, so the guides are hidden while they show.
+- **Toasts** (`src/app/toasts.ts`, `useToast`): one at a time, bottom centre of the screen, clear of the chips and the result tray; an `info` tone for notices (an unreadable link, the sculpt cap).
+- **Phone viewer** (coarse pointer and at most 940 px wide or 500 px tall, so phones in either orientation; `NARROW_QUERY` in src/ui/useMediaQuery.ts): the viewport full-width (in landscape, with the buttons in a column beside it), one-finger orbit and pinch zoom, and a bar with Render, Download PNG and Copy link; a one-line note: "Drag to orbit, pinch to zoom. Sculpting and editing need a wider screen: a desktop, or a tablet turned sideways." Download PNG is disabled, with "(render first)" in its name, until a render exists.
+- **Fonts.** Saira and Michroma (SIL OFL 1.1) are bundled from `@fontsource/*` and served from the app's origin: the late-1990s engraved-hardware look needs a squared display face that no system stack provides, and bundling keeps the no-external-requests rule.
 
 ### Input
 
-- **Pointer.** Left drag: orbit with the Orbit tool, sculpt with a sculpt tool. Right drag or Alt-drag: orbit with any tool (the context menu is suppressed over the viewport). Wheel: zoom by scaling distance, with `preventDefault` so the page does not scroll. Touch: one-finger orbit in the viewer. While a drag is active the preview loop draws every frame.
-- **Keyboard.** `1` to `4` tools, `[` and `]` brush size, `R` render, `Esc` cancel, `Ctrl+Z` undo, `Ctrl+Shift+Z` or `Ctrl+Y` redo. A single `keydown` listener on `window` ignores events whose target is an editable element.
+- **Pointer.** Left drag: orbit with the Orbit tool, sculpt with a sculpt tool. Right drag or Alt-drag: orbit with any tool (the context menu is suppressed over the viewport). Wheel: zoom by scaling distance, with `preventDefault` so the page does not scroll (a trackpad pinch arrives as Ctrl+wheel). Touch: one-finger orbit, two-finger pinch zoom. While a drag is active the preview loop draws every frame. Picking under the cursor uses `screenRay` with `getFrameFit().fovScale`, and a camera change marks the brush ring for a new pick, so the ring stays under a resting pointer.
+- **Camera and history.** Orbit, wheel, keys, trackball and Reset view update the camera with `history: 'skip'`, and every camera or water change passes through `keepEyeAboveWater` in the same update. `startRender` first applies camera input from the same frame, so a wheel tick and `R` together still render. Slider and sun-dome gestures call `endCoalesce()` when they end (pointer up, `change`, key up, blur).
+- **Keyboard.** `1` to `4` tools and `[` `]` brush size (editor only; `[` and `]` by the character typed, AltGr included, key repeat allowed), `R` render (also from a finished result), `Esc` cancel the render, leave the result or close the link box, `Ctrl+Z` or `Cmd+Z` undo, `Ctrl+Shift+Z`, `Cmd+Shift+Z` or `Ctrl+Y` redo. One `keydown` listener on `window` (`src/app/shortcuts.ts`, the pure `shortcutFor` and `keyBelongsToFocus`) leaves text fields every key and a focused `<select>` only the keys it uses. On the focused viewport, arrows orbit and `+` `-` zoom (Shift for larger steps).
+- **Focus around a render.** When the result appears and focus was on Render, the viewport or nowhere, focus moves to Download PNG; when the result or render goes away with the focused button, focus returns to Render.
 
 ### Terrain sync
 
@@ -71,13 +79,14 @@ Render → `startFinalRender({ onProgress })`; progress maps into `RenderStatus`
 
 ## Data Models
 
-The shell adds no persistent data. Session-only UI state (active tool, brush radius and strength, preview scale, render status, toast, link fallback) lives in the app layer, not in the `Scene`, so it never enters undo history or share links.
+The shell adds no scene data. UI state (active tool, brush radius and strength, preview scale, render status, toast, link fallback) lives in the app layer, not in the `Scene`, so it never enters undo history or share links. Brush radius, brush strength and preview quality are remembered in this browser's `localStorage` (`src/app/prefs.ts`, key `cairn.prefs.v1`), with every access guarded so the app works the same in a private window.
 
 ## Error Handling
 
 - No WebGL2 or a renderer constructor error: render a full-window message panel in the studio style with the error text and suggestions; `window.__cairn = { ready: false, error }`.
-- Context lost: stop the loop, cancel any job, show a reload message.
-- Unreadable share link: open the default scene and show a toast.
+- Context lost: the renderer stops drawing; a render in progress ends and the shell returns to the preview, a finished result stays on screen; on restore the engine re-uploads the heightmap and draws again. No reload is needed.
+- Unreadable share link: at boot, open the default scene, clear the hash and show a toast; pasted into an open tab, keep the scene and show a toast (`src/app/linkNotice.ts`).
+- Sculpting past what a share link can carry: the stroke stops and a toast says to undo a stroke to sculpt more (`SCULPT_LIMIT_NOTICE`).
 - Clipboard refused: show the link in a selectable field (`linkFallback`).
 - Every async action (render, download, copy) catches its own errors and reports them in a toast instead of an unhandled rejection, because the smoke test fails on console errors.
 
@@ -85,9 +94,12 @@ The shell adds no persistent data. Session-only UI state (active tool, brush rad
 
 | Check | Where | What |
 | --- | --- | --- |
-| Store history | `src/scene/store.test.ts` | One undo entry per coalesced drag, redo cleared after a new edit, undo restores the exact scene |
+| Store history | `src/scene/store.test.ts` | One undo entry per coalesced drag, `endCoalesce` splits two drags, camera-only updates leave no entry, undo and redo keep the live camera, redo cleared after a new edit, at most 200 entries |
+| App logic | `src/app/appLogic.test.ts`, `src/app/sculptSync.test.ts`, `src/app/framing.test.ts` | Shortcut mapping (AltGr, held keys), the water guard property, the Dunes look, live-sculpt replay and terrain sync, preset framing |
 | Component gallery | `npm run smoke -- --page ui-lab.html --out shots/ui-lab.png` | Every component renders with mock data; no console errors; screenshot reviewed against `look.md` |
 | App boot | `npm run smoke -- --out shots/app.png` | `__cairn.ready`, a lit default scene, no console errors |
-| Phone viewer | `npm run smoke -- --width 390 --height 844 --out shots/phone.png` | Viewer layout, scene visible, Render reachable |
-| No dead controls | manual pass over every control, then the 60-second path on the deployed site | Every control changes something; the path takes under 60 s |
+| Phone viewer | `npm run e2e` (390 x 844 and 844 x 390 with touch emulation) | Viewer layout, shared scene visible, Render finishes, the render lands on the guides; the smoke test has no touch emulation, so `--width 390 --height 844` shows the stacked editor instead |
+| Layouts | `npm run e2e` | At 1280 x 630 the water Level slider and the View controls are on screen and unobstructed with no panel scrolling; a 700 x 900 mouse window gets the stacked editor with every control reachable |
+| Core flow | `npm run e2e` | The PRD flow end to end through the real interface, plus undo and the camera, two sun drags as two steps, `R` after choosing a Preview quality |
+| No dead controls | a scripted pass that presses every visible control (desktop idle, rendering and result states, the link box, the phone viewer), then the 60-second path on the deployed site | Every control changes something; the path takes under 60 s |
 | Originality | text search of `src/`, `index.html`, `public/` and `dist/` | The inspiring program's name does not appear in shipped files |

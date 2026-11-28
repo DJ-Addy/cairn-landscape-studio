@@ -25,7 +25,7 @@ function deepFreeze<T>(value: T): T {
 export const DEFAULT_SCENE: Scene = deepFreeze({
   v: SCENE_VERSION,
   terrain: { seed: 1234, preset: 'peaks', strokes: [] },
-  sky: { preset: 'clear', sun: { azimuth: 170, elevation: 20 }, haze: 0.3 },
+  sky: { preset: 'clear', sun: { azimuth: 170, elevation: 12 }, haze: 0.2 },
   material: { id: 'alpine' },
   water: { enabled: true, level: 0.2 },
   camera: { yaw: 120, pitch: 7, distance: 2.2, fov: 42 },

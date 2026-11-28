@@ -2,9 +2,11 @@
 # One-time setup: repository Settings → Pages → Source: "GitHub Actions".
 name: Deploy to GitHub Pages
 
+# Both names, because a repository created from a local `git init` may push `master` as its
+# default branch; only the default branch passes the github-pages environment's rule anyway.
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 # The deploy job needs to write to Pages and prove its identity with an OIDC token.

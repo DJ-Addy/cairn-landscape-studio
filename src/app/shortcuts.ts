@@ -14,14 +14,69 @@ export interface ShortcutHandlers {
   redo(): void;
 }
 
-/** Typing into text fields must never trigger shortcuts; sliders and buttons may. */
-function isTextEntry(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+/** The keys a focused, closed <select> uses itself: moving through options and typing to jump to one. */
+function selectUsesKey(select: HTMLSelectElement, e: KeyboardEvent): boolean {
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', ' '].includes(e.key)) {
+    return true;
+  }
+  if (e.key.length !== 1) return false;
+  // Type-ahead: a character that starts one of its options ("1" for 100%) belongs to the select.
+  const ch = e.key.toLowerCase();
+  return Array.from(select.options).some((o) => o.text.trim().toLowerCase().startsWith(ch));
+}
+
+/**
+ * Whether the focused element keeps this key to itself. Text fields keep everything (typing,
+ * their own undo); a select keeps only the keys it uses, so R, the tool keys, undo and Esc
+ * still work after picking a Preview quality; sliders and buttons keep nothing.
+ */
+export function keyBelongsToFocus(target: EventTarget | null, e: KeyboardEvent): boolean {
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target instanceof HTMLTextAreaElement) return true;
+  if (target instanceof HTMLSelectElement) return !(e.ctrlKey || e.metaKey) && selectUsesKey(target, e);
   if (target instanceof HTMLInputElement) {
     return !['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color'].includes(target.type);
   }
   return false;
+}
+
+/** Windows reports AltGr (how German, French and Nordic layouts type [ and ]) as Ctrl+Alt. */
+function isAltGraph(e: KeyboardEvent): boolean {
+  return (typeof e.getModifierState === 'function' && e.getModifierState('AltGraph')) || (e.ctrlKey && e.altKey);
+}
+
+/** The shortcut a key press asks for, or null. Pure, so it can be tested without a page. */
+export type ShortcutAction =
+  | { kind: 'undo' }
+  | { kind: 'redo' }
+  | { kind: 'escape' }
+  | { kind: 'render' }
+  | { kind: 'tool'; tool: Tool }
+  | { kind: 'brushSize'; delta: number };
+
+export function shortcutFor(
+  e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat'> & Partial<Pick<KeyboardEvent, 'getModifierState'>>,
+  editing: boolean,
+): ShortcutAction | null {
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  // [ and ] by the character they type, whatever modifiers the layout needs for it (AltGr).
+  if (key === '[' || key === ']') {
+    const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (!editing || !(plain || isAltGraph(e as KeyboardEvent))) return null;
+    return { kind: 'brushSize', delta: key === '[' ? -2 : 2 };
+  }
+  const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+  if (mod) {
+    if (key === 'z' && !e.shiftKey) return { kind: 'undo' };
+    if ((key === 'z' && e.shiftKey) || key === 'y') return { kind: 'redo' };
+    return null;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return null;
+  if (key === 'Escape') return { kind: 'escape' };
+  if (key === 'r') return { kind: 'render' };
+  if (!editing) return null;
+  if (key >= '1' && key <= '4' && key.length === 1) return { kind: 'tool', tool: TOOLS[Number(key) - 1] };
+  return null;
 }
 
 export function useShortcuts(handlers: ShortcutHandlers, editing: boolean): void {
@@ -30,44 +85,30 @@ export function useShortcuts(handlers: ShortcutHandlers, editing: boolean): void
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || isTextEntry(e.target)) return;
+      if (e.defaultPrevented || keyBelongsToFocus(e.target, e)) return;
+      const action = shortcutFor(e, editing);
+      if (!action) return;
       const h = ref.current;
-      const mod = e.ctrlKey || e.metaKey;
-      const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-
-      if (mod && !e.altKey) {
-        if (key === 'z' && !e.shiftKey) {
-          e.preventDefault();
+      if (action.kind !== 'escape') e.preventDefault();
+      switch (action.kind) {
+        case 'undo':
           h.undo();
-        } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-          e.preventDefault();
+          break;
+        case 'redo':
           h.redo();
-        }
-        return;
-      }
-      if (e.altKey || e.repeat) {
-        if (e.repeat && (key === '[' || key === ']') && editing) {
-          e.preventDefault();
-          h.brushSize(key === '[' ? -2 : 2);
-        }
-        return;
-      }
-      if (key === 'Escape') {
-        h.escape();
-        return;
-      }
-      if (key === 'r') {
-        e.preventDefault();
-        h.render();
-        return;
-      }
-      if (!editing) return;
-      if (key >= '1' && key <= '4') {
-        e.preventDefault();
-        h.tool(TOOLS[Number(key) - 1]);
-      } else if (key === '[' || key === ']') {
-        e.preventDefault();
-        h.brushSize(key === '[' ? -2 : 2);
+          break;
+        case 'escape':
+          h.escape();
+          break;
+        case 'render':
+          h.render();
+          break;
+        case 'tool':
+          h.tool(action.tool);
+          break;
+        case 'brushSize':
+          h.brushSize(action.delta);
+          break;
       }
     };
     window.addEventListener('keydown', onKey);

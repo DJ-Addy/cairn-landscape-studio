@@ -25,20 +25,26 @@ the code in `src/scene/` win; fix this file.
 │   ├── hooks/             shader-smoke, spec-readme, property-tests
 │   └── settings/mcp.json  browser automation MCP server (Chrome DevTools)
 ├── .github/workflows/deploy.yml   test, build and deploy to GitHub Pages
-├── docs/architecture.md   module contracts (source of truth with src/scene/*)
+├── docs/
+│   ├── architecture.md    module contracts (source of truth with src/scene/*)
+│   ├── screenshot.png, render.png   README images (the studio, a 1280 x 720 render)
+│   └── kiro-sessions/     saved output of the headless Kiro review sessions in KIRO_LOG.md
 ├── public/                static files copied as-is (favicon)
 ├── scripts/
 │   ├── smoke.mjs          headless render smoke test on the real GPU
+│   ├── e2e.mjs            the core flow and the review fixes through the real interface
+│   ├── e2e-image.mjs      PNG decoding and image checks for e2e.mjs
 │   └── readme-features.mjs  README feature list from the specs
 ├── src/
 │   ├── scene/             the Scene model: types, constants, math (shared contract),
 │   │                      defaults, validate, serialize (share links), store (undo/redo)
-│   ├── terrain/           presets, generate, brush, heightfield, pick (pure, no DOM)
+│   ├── terrain/           presets, generate, brush, heightfield, pick, thumbnail (pure, no DOM)
 │   ├── sky/               sky presets (UI swatches + shader parameters)
 │   ├── materials/         material definitions, blend.ts (CPU mirror of the GLSL blend)
 │   ├── render/            CairnRenderer, colour helpers, shaders/ (GLSL)
 │   ├── ui/                presentational React components, styles, icons (no renderer imports)
-│   ├── app/               wiring: store ↔ renderer ↔ UI, preview loop, keyboard, render jobs
+│   ├── app/               wiring: store ↔ renderer ↔ UI, preview loop, keyboard, render jobs,
+│   │                      preset framing and looks, water guard, toasts, link notices, URL sync
 │   ├── export/            PNG download and clipboard helpers
 │   └── main.tsx           boot
 ├── index.html             the app (the only page in the production build)
@@ -72,23 +78,42 @@ API in `docs/architecture.md`; if that API must change, change the spec's design
 
 | Folder | Spec | Public entry points |
 | --- | --- | --- |
-| `src/terrain/` | `terrain` | `generateBase`, `applyDab`, `applyStroke`, `buildHeightmap`, `pickTerrain`, `TERRAIN_PRESETS` |
+| `src/terrain/` | `terrain` | `generateBase`, `applyDab`, `applyStroke`, `dabWork`, `strokeWork`, `buildHeightmap`, `pickTerrain`, `reliefThumbnail`, `TERRAIN_PRESETS` |
 | `src/sky/` | `sky` | `SKY_PRESETS` |
 | `src/materials/` | `materials` | `MATERIALS`, `blendWeights` |
-| `src/render/` | `renderer` | `CairnRenderer`, `RenderJob`, `RenderResult` |
-| `src/scene/` | `export` (serialize), `app-shell` (store, defaults) | `normalizeScene`, `encodeScene`, `decodeScene`, `sceneToUrl`, `sceneFromLocation`, `updateScene`, `undo`, `redo` |
+| `src/render/` | `renderer` | `CairnRenderer` (incl. `getFrameFit`), `RenderJob`, `RenderResult` |
+| `src/scene/` | `export` (serialize), `app-shell` (store, defaults), `renderer` (math: `frameFit`, `screenRay`) | `normalizeScene`, `capStrokes`, `encodeScene`, `decodeScene`, `readSceneLink`, `sceneToUrl`, `sceneFromLocation`, `updateScene`, `endCoalesce`, `undo`, `redo`, `listenForSceneLinks` |
 | `src/ui/`, `src/app/`, `src/main.tsx` | `app-shell` | components, view-model types, boot |
 | `src/export/` | `export` | PNG download, copy link |
 
 ## Tests live beside their modules
 
-| File | Covers |
-| --- | --- |
-| `src/scene/serialize.test.ts` | P1 link round-trip |
-| `src/terrain/generate.test.ts` | P2 determinism |
-| `src/terrain/brush.test.ts` | P3 brush bounds |
-| `src/materials/blend.test.ts` | P4 blend weights |
-| other `*.test.ts` | example-based unit tests (validation, dirty rects, picking …) |
+`npm test` runs 18 files (175 tests on Nov 28). The four PRD properties are marked **P1** to
+**P4**; each test name starts with its id.
+
+| File | Spec | Covers |
+| --- | --- | --- |
+| `src/scene/serialize.test.ts` | export | **P1** link round-trip (also with trailing punctuation), the frozen link format (`GOLDEN_PAYLOAD`), garbage and cut links, `readSceneLink`, link length, deflate bombs |
+| `src/scene/validate.test.ts` | export, terrain | `normalizeScene` ranges, grids and idempotence, the 60 000-point and replay-work stroke caps, `scenesEqual` |
+| `src/scene/store.test.ts` | app-shell | undo and redo, coalescing and `endCoalesce`, camera never an undo step, pasted links and `onInvalid` |
+| `src/scene/math.test.ts` | renderer | `frameFit` and `screenRay` with `fovScale`: the preview's frame rect shoots the final render's rays |
+| `src/terrain/generate.test.ts` | terrain | **P2** determinism, range and relief, preset character, Dunes as a low sand sea, generation time |
+| `src/terrain/brush.test.ts` | terrain | **P3** brush bounds, dirty rects, falloff, smoothing, dab spacing, `dabWork` |
+| `src/terrain/heightfield.test.ts` | terrain | `buildHeightmap` replay, `sampleHeight`, `randomSeed` |
+| `src/terrain/pick.test.ts` | terrain | `pickTerrain` hits and misses |
+| `src/terrain/thumbnail.test.ts` | terrain | preset relief thumbnails |
+| `src/materials/blend.test.ts` | materials | **P4** blend weights, band behaviour |
+| `src/materials/materials.test.ts` | materials | the material table: five ids, finite colours, ordered thresholds |
+| `src/sky/presets.test.ts` | sky | the sky preset table, suggested sun and haze normalized, Clear in step with the default scene |
+| `src/render/render.test.ts` | renderer | half-float packing, shader assembly, uniforms for every preset, sample jitter |
+| `src/render/finalJob.test.ts` | renderer | the render job against a simulated GPU: tiles cover each pass once, time budget, hidden-tab time, progress never goes back |
+| `src/ui/domeMath.test.ts` | sky, app-shell | sky dome geometry and compass, readout formats |
+| `src/app/sculptSync.test.ts` | terrain, app-shell | live sculpting replays exactly, terrain sync, the per-session sculpt budget |
+| `src/app/framing.test.ts` | terrain, sky | `PRESET_VIEWS` framing, `suggestedSun` |
+| `src/app/appLogic.test.ts` | app-shell, materials | the camera-above-water guard, keyboard shortcuts, the Dunes look and its water |
+
+GPU behaviour is covered by `npm run smoke` and `npm run e2e` (`scripts/e2e.mjs`, 61 checks
+through the real interface).
 
 ## Naming
 

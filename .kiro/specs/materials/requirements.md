@@ -13,7 +13,7 @@ Property test from this spec: **P4** (blend weights sum to 1).
 - **Layer**: one of the four looks inside a material: shore (low ground), mid (the body of the terrain), high (peaks), cliff (steep faces at any height).
 - **Blend weights**: four non-negative numbers, one per layer, that say how much each layer contributes at a given height and slope.
 - **Height**: terrain height in heightmap units [0, 1]. **Slope**: `1 - normal.y` in [0, 1].
-- **Water level**: in heightmap units [0, 1]; world height `level · HEIGHT_SCALE`.
+- **Water level**: in heightmap units, within [`WATER_LEVEL_MIN`, `WATER_LEVEL_MAX`] = [0.02, 0.8] (below that the plane would meet the flat tile border; above it the default view would be underwater); world height `level · HEIGHT_SCALE`.
 
 ## Requirements
 
@@ -74,7 +74,7 @@ _Traces to PRD: Materials and water, "a water plane"._
 
 #### Acceptance Criteria
 
-1. WHEN the user switches water on THE SYSTEM SHALL draw a flat water plane across the whole terrain at the current water level within one frame.
+1. WHEN the user switches water on THE SYSTEM SHALL draw a flat water plane across the whole terrain at the current water level within one frame; IF that level would cover the whole terrain (at or above the preset's highest point, as with the Dunes sand sea under the default level) THEN the water SHALL come in at the preset's lagoon level instead (Dunes: 0.08), so the land still shows.
 2. WHEN the user switches water off THE SYSTEM SHALL remove the water from the preview and the final render, keeping the level for when it comes back on.
 3. WHEN the water toggle changes THE SYSTEM SHALL record one undo step.
 
@@ -86,8 +86,10 @@ _Traces to PRD: Materials and water, "adjustable level"._
 
 #### Acceptance Criteria
 
-1. WHEN the user moves the water level control THE SYSTEM SHALL set the level within [`WATER_LEVEL_MIN`, `WATER_LEVEL_MAX`] and move the water plane in the preview within one frame.
+1. WHEN the user moves the water level control THE SYSTEM SHALL set the level within [`WATER_LEVEL_MIN`, `WATER_LEVEL_MAX`] (0.02 to 0.8), switch the water on, and move the water plane in the preview within one frame.
 2. WHEN the user finishes one drag of the level control THE SYSTEM SHALL record one undo step.
+3. WHEN the water level, the water switch or the camera changes from the interface THE SYSTEM SHALL keep the camera's eye at least 0.05 above the water, raising the tilt (and the distance if needed) in the same update, so the view never goes under water from the UI.
+4. IF a scene places the eye under the water (for example a shared link) THEN THE SYSTEM SHALL render a lit, tinted underwater view with the terrain fading into it, never a black or blank frame.
 
 ### Requirement 7: Water reflections
 
@@ -99,7 +101,7 @@ _Traces to PRD: Materials and water, "reflections"; Progressive render, "with sh
 
 1. WHEN a camera ray hits the water THE SYSTEM SHALL reflect it about the water surface and shade the reflected ray against the terrain and the sky.
 2. WHEN the view angle grows shallower THE SYSTEM SHALL make the water more reflective (Fresnel), and more transparent towards a deep-water colour when looking straight down.
-3. WHEN terrain meets the water THE SYSTEM SHALL draw a clear, stable shoreline.
+3. WHEN terrain meets the water THE SYSTEM SHALL draw a clear, stable shoreline at every level in the range, with no water outline along the flat tile border and shoreline foam only where the shore is close, not across a shallow sea.
 4. WHEN a final render is made with water on THE SYSTEM SHALL include the reflections in every pass.
 
 ### Requirement 8: Material and water travel with the scene

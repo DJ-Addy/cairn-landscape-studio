@@ -2,7 +2,7 @@ import fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { BRUSH_RADIUS_MAX, HEIGHTMAP_SIZE } from '../scene/constants';
 import { BRUSH_MODES, type BrushMode, type BrushStroke, type DirtyRect } from '../scene/types';
-import { applyDab, applyStroke, dabSpacing, unionRect } from './brush';
+import { applyDab, applyStroke, dabSpacing, dabWork, strokeWork, unionRect } from './brush';
 import { generateBase } from './generate';
 
 const N = HEIGHTMAP_SIZE;
@@ -195,6 +195,22 @@ describe('brush', () => {
     expect(dabSpacing(4)).toBe(1);
     expect(dabSpacing(20)).toBe(5);
     expect(dabSpacing(48)).toBe(12);
+  });
+
+  it('prices replay work by footprint: bigger brushes and smoothing cost more', () => {
+    for (const mode of BRUSH_MODES) {
+      for (let r = 2; r < BRUSH_RADIUS_MAX; r++) expect(dabWork(mode, r + 1)).toBeGreaterThan(dabWork(mode, r));
+      expect(dabWork(mode, 0)).toBe(dabWork(mode, 2)); // clamped like a dab
+      expect(dabWork(mode, 999)).toBe(dabWork(mode, BRUSH_RADIUS_MAX));
+    }
+    for (let r = 2; r <= BRUSH_RADIUS_MAX; r++) {
+      expect(dabWork('raise', r)).toBe(dabWork('lower', r));
+      expect(dabWork('smooth', r)).toBeGreaterThan(3 * dabWork('raise', r));
+      // At least one unit per texel the dab can touch.
+      expect(dabWork('raise', r)).toBeGreaterThanOrEqual((2 * r - 1) ** 2);
+    }
+    const stroke: BrushStroke = { mode: 'smooth', radius: 12, strength: 0.5, points: [1, 2, 3, 4, 5, 6] };
+    expect(strokeWork(stroke)).toBe(3 * dabWork('smooth', 12));
   });
 
   it('unionRect bounds both rects and treats empty ones as nothing', () => {

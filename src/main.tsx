@@ -7,6 +7,8 @@ import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { App } from './app/App';
 import { Engine } from './app/engine';
+import { checkBootLink, onUnreadablePastedLink } from './app/linkNotice';
+import { lastToastText } from './app/toasts';
 import { syncUrlWithScene } from './app/urlSync';
 import { getScene, listenForSceneLinks } from './scene/store';
 import { Unsupported } from './ui/Unsupported';
@@ -23,6 +25,9 @@ function mount(root: Root, engine: Engine, ready: boolean): void {
 
 function boot(): void {
   const w = window as CairnWindow;
+  // An unreadable #scene= link already fell back to the default scene in the store; say so
+  // once the studio is on screen, and take the bad link out of the address bar now.
+  const badLinkNotice = checkBootLink();
   const root = createRoot(document.getElementById('root')!);
   let engine: Engine;
   try {
@@ -37,7 +42,12 @@ function boot(): void {
           // Test hooks for scripts/e2e.mjs.
           heights: () => engine.heightChecksum(),
           frames: () => engine.previewFrames(),
+          /** The text of the latest toast (it stays readable after the toast fades). */
+          lastToast: () => lastToastText(),
+          /** The final render's frame on the canvas in CSS px, with the preview's fovScale. */
+          frame: () => engine.getFrameFit(),
         };
+        badLinkNotice?.();
       },
     });
   } catch (err) {
@@ -46,7 +56,7 @@ function boot(): void {
     root.render(<Unsupported message={error} />);
     return;
   }
-  listenForSceneLinks();
+  listenForSceneLinks(onUnreadablePastedLink);
   syncUrlWithScene();
   mount(root, engine, false);
   engine.start();

@@ -137,6 +137,37 @@ function smooth(h: Float32Array, rect: DirtyRect, cx: number, cy: number, r: num
   }
 }
 
+/** Fixed cost of one raise or lower dab (call, rect, loop setup), in texel updates. */
+const DAB_OVERHEAD = 40;
+/** Fixed cost of one smooth dab (summed-area table allocation and setup), in texel updates. */
+const SMOOTH_OVERHEAD = 400;
+/** One texel of a smooth dab's box costs about this many raise texel updates. */
+const SMOOTH_TEXEL_COST = 4;
+
+/**
+ * Replay cost of one dab, in units of one raise texel update (about 5 ns on a laptop CPU).
+ * It counts the full footprint even where the map edge clips it, so it depends only on the
+ * stored stroke. Fitted to measured dab times, erring high: raise and lower cost the overhead
+ * plus one unit per texel of the (2r - 1)² footprint; smooth builds a summed-area table over
+ * a box k texels wider on each side (the kernel) and averages every texel of the footprint,
+ * which comes to about four units per box texel.
+ */
+export function dabWork(mode: BrushMode, radius: number): number {
+  const r = Number.isFinite(radius) ? Math.min(BRUSH_RADIUS_MAX, Math.max(BRUSH_RADIUS_MIN, Math.round(radius))) : BRUSH_RADIUS_MAX;
+  const side = 2 * r - 1;
+  if (mode === 'smooth') {
+    const k = Math.max(1, Math.min(SMOOTH_KERNEL_MAX, Math.round(r * SMOOTH_KERNEL_RATIO)));
+    const box = side + 2 * k;
+    return SMOOTH_OVERHEAD + SMOOTH_TEXEL_COST * box * box;
+  }
+  return DAB_OVERHEAD + side * side;
+}
+
+/** Replay cost of a whole stroke (see dabWork): every dab costs the same. */
+export function strokeWork(stroke: BrushStroke): number {
+  return dabWork(stroke.mode, stroke.radius) * Math.floor(stroke.points.length / 2);
+}
+
 /** Replays a committed stroke: its dabs in point order. Returns null when nothing changed. */
 export function applyStroke(h: Float32Array, stroke: BrushStroke): DirtyRect | null {
   const pts = stroke.points;

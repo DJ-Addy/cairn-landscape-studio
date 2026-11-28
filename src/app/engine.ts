@@ -12,14 +12,16 @@ import {
   CAMERA_PITCH_MIN,
   FINAL_RENDER_SAMPLES,
 } from '../scene/constants';
-import { cameraBasis, clamp, screenRay } from '../scene/math';
+import { cameraBasis, clamp, screenRay, type FrameFit } from '../scene/math';
 import { getScene, subscribe, updateScene } from '../scene/store';
 import type { BrushMode, Scene } from '../scene/types';
 import { pickTerrain, type TerrainHit } from '../terrain';
 import { downloadBlob, renderFileName } from '../export/download';
 import type { RenderStatus, Tool } from '../ui/types';
-import { quantizeBrush, StrokeRecorder } from './strokeRecorder';
+import { budgetFits, quantizeBrush, StrokeRecorder, strokeBudget } from './strokeRecorder';
+import { showToast } from './toasts';
 import { TerrainSync } from './terrainSync';
+import { keepEyeAboveWater } from './waterGuard';
 
 /** Degrees of orbit per CSS pixel of drag in the viewport. */
 const ORBIT_GAIN = 0.3;
@@ -27,6 +29,8 @@ const ORBIT_GAIN = 0.3;
 const PROGRESS_INTERVAL_MS = 90;
 /** Once the view has been still this long (no button held), draw one full-resolution frame. */
 const SETTLE_MS = 160;
+/** Shown when a stroke would take the scene past what a share link can carry. */
+export const SCULPT_LIMIT_NOTICE = 'This scene holds as much sculpting as a share link can carry. Undo a stroke to sculpt more.';
 
 const wrap360 = (d: number) => ((d % 360) + 360) % 360;
 const round = (v: number, places: number) => {
@@ -86,13 +90,18 @@ export class Engine {
   private status: RenderStatus = { phase: 'idle' };
   private lastProgressAt = 0;
   private readonly statusListeners = new Set<() => void>();
+  /** Where the final render's frame sits on the canvas (CSS px), null before the first layout. */
+  private frameFit: FrameFit | null = null;
+  private readonly frameListeners = new Set<() => void>();
 
   /** Throws (with a readable message) when WebGL2 is unavailable. */
   constructor(hooks: EngineHooks = {}) {
     this.hooks = hooks;
     const canvas = document.createElement('canvas');
     canvas.tabIndex = 0;
-    canvas.setAttribute('role', 'img');
+    // It takes arrow and +/- keys itself, so it is an application region, not an image.
+    canvas.setAttribute('role', 'application');
+    canvas.setAttribute('aria-roledescription', '3D viewport');
     canvas.setAttribute(
       'aria-label',
       'Landscape viewport. Drag to orbit, scroll to zoom. With the viewport focused, arrow keys orbit and plus or minus zoom.',
@@ -111,6 +120,9 @@ export class Engine {
     const ro = new ResizeObserver(() => {
       this.renderer.resize();
       this.dirty = true;
+      // The same pointer position now points at another spot of terrain.
+      this.hoverDirty = true;
+      this.updateFrameFit();
     });
     ro.observe(this.canvas);
     this.cleanups.push(() => ro.disconnect());
@@ -201,6 +213,33 @@ export class Engine {
     this.pendingPitch += dPitch;
   }
 
+  // ------------------------------------------------------------ final-frame guides
+
+  readonly subscribeFrame = (listener: () => void): (() => void) => {
+    this.frameListeners.add(listener);
+    return () => this.frameListeners.delete(listener);
+  };
+
+  /** The final render's frame on the canvas in CSS pixels (stable object until it changes). */
+  readonly getFrameFit = (): FrameFit | null => this.frameFit;
+
+  private updateFrameFit(): void {
+    const next = this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0 ? this.renderer.getFrameFit() : null;
+    const prev = this.frameFit;
+    const same =
+      prev === next ||
+      (prev !== null &&
+        next !== null &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.w === next.w &&
+        prev.h === next.h &&
+        prev.fovScale === next.fovScale);
+    if (same) return;
+    this.frameFit = next;
+    for (const l of [...this.frameListeners]) l();
+  }
+
   // ------------------------------------------------------------ render job
 
   readonly subscribeStatus = (listener: () => void): (() => void) => {
@@ -212,6 +251,9 @@ export class Engine {
 
   startRender(): void {
     if (this.job) return;
+    // Orbit or zoom input from this same frame (a wheel tick, an arrow key, trackpad momentum)
+    // lands now, so the render freezes the latest view instead of being cancelled by it.
+    this.applyPendingCamera();
     if (this.result) this.clearResult();
     this.endStroke();
     this.releasePointers();
@@ -331,6 +373,8 @@ export class Engine {
       this.renderer.setHeightmap(this.sync.heights);
       this.hoverDirty = true;
     }
+    // A new view (wheel zoom, arrow keys, reset) moves the terrain under a resting pointer.
+    if (next.camera !== prev.camera) this.hoverDirty = true;
     this.renderer.setScene(next);
     this.dirty = true;
     // Editing anything leaves a running or finished render and returns to the preview.
@@ -378,6 +422,7 @@ export class Engine {
     this.pendingYaw = 0;
     this.pendingPitch = 0;
     this.pendingZoom = 1;
+    // Camera moves are not undo steps (undo restores everything but the live camera).
     updateScene(
       (s) => {
         const c = s.camera;
@@ -386,9 +431,10 @@ export class Engine {
         const pitch = round(clamp(c.pitch + dPitch, CAMERA_PITCH_MIN, CAMERA_PITCH_MAX), 1);
         const distance = round(clamp(c.distance * zoom, CAMERA_DISTANCE_MIN, CAMERA_DISTANCE_MAX), 3);
         if (yaw === c.yaw && pitch === c.pitch && distance === c.distance) return s;
-        return { ...s, camera: { ...c, yaw: yaw === 360 ? 0 : yaw, pitch, distance } };
+        // Tilting or zooming down to the water stops with the eye just above it.
+        return keepEyeAboveWater({ ...s, camera: { ...c, yaw: yaw === 360 ? 0 : yaw, pitch, distance } });
       },
-      { coalesceKey: 'camera' },
+      { history: 'skip' },
     );
   }
 
@@ -399,7 +445,9 @@ export class Engine {
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
-    const ray = screenRay(cameraBasis(this.scene.camera), ndcX, ndcY, rect.width / rect.height);
+    // The preview widens its field of view so the final frame fits inside the canvas; pick through the same lens.
+    const fovScale = this.renderer.getFrameFit().fovScale;
+    const ray = screenRay(cameraBasis(this.scene.camera), ndcX, ndcY, rect.width / rect.height, fovScale);
     return pickTerrain(this.sync.heights, ray.origin, ray.dir);
   }
 
@@ -469,7 +517,13 @@ export class Engine {
     if (wantsSculpt) {
       const hit = this.pick(e.clientX, e.clientY);
       if (hit) {
-        this.stroke = new StrokeRecorder(() => this.sync.heights, this.tool as BrushMode, this.brushRadius, this.brushStrength);
+        // A session never holds more sculpting than its share link can carry (see strokeBudget).
+        const budget = strokeBudget(this.scene.terrain.strokes);
+        if (!budgetFits(budget, this.tool as BrushMode, this.brushRadius)) {
+          showToast(SCULPT_LIMIT_NOTICE, { tone: 'info', ms: 5200 });
+          return;
+        }
+        this.stroke = new StrokeRecorder(() => this.sync.heights, this.tool as BrushMode, this.brushRadius, this.brushStrength, budget);
         this.stroke.moveTo(hit.texelX, hit.texelY);
         return;
       }
@@ -594,6 +648,7 @@ export class Engine {
       this.renderer.updateHeightmap(this.sync.heights, rect);
       this.dirty = true;
     }
+    if (rec.limited) showToast(SCULPT_LIMIT_NOTICE, { tone: 'info', ms: 5200 });
     const stroke = rec.toStroke();
     if (!stroke) return;
     this.sync.expectAppend(stroke);

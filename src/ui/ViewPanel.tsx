@@ -37,7 +37,7 @@ export const ViewPanel = memo(function ViewPanel({ model, onOrbit, onReset, onPr
               hint="Reset view: return the camera to the framing for this terrain preset."
               onClick={onReset}
             />
-            <label className="select" data-hint="Preview quality: the resolution of the live preview while you orbit or sculpt. Lower is smoother on slower graphics; the view sharpens to full resolution when it comes to rest.">
+            <label className="select" data-hint="Preview quality: the live preview's resolution while you work. Lower is smoother on slow graphics; it sharpens once the view rests.">
               <span className="engraved engraved--label">Preview</span>
               <select
                 data-testid="preview-scale"

@@ -28,7 +28,8 @@ _Traces to PRD: Sky and light, "Sun moved on a dome control"._
 3. WHEN the sun moves THE SYSTEM SHALL update lighting and shadows in the live preview within one frame.
 4. WHEN the user finishes one drag of the sun THE SYSTEM SHALL record the whole drag as one undo step.
 5. WHILE the camera orbits THE SYSTEM SHALL draw the dome heading-up as seen from the camera, so that the top of the dome is the direction the camera faces and the sun's position on the dome matches where the light comes from in the preview.
-6. WHEN the dome has keyboard focus and the user presses the arrow keys THE SYSTEM SHALL nudge the azimuth (left, right) and the elevation (up, down) in small steps.
+6. WHEN the dome has keyboard focus and the user presses the arrow keys THE SYSTEM SHALL nudge the sun around the dome (Right turns it clockwise on the dome, Left anticlockwise) and its elevation (Up, Down) in small steps, with larger steps while Shift is held.
+7. THE SYSTEM SHALL label the dome like a compass seen from above, with N, E, S and W running clockwise, and SHALL show the sun's compass point, bearing and elevation in a readout (for example "S 190° · el 12°") and to assistive technology.
 
 ### Requirement 2: Sky presets: dusk, storm and blood moon
 

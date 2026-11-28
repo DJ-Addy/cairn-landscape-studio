@@ -1,0 +1,105 @@
+/*
+ * Frame guides on the live preview, plus the few small additions the app logic needs
+ * (radio group wrapper, info toast, link box actions). Loaded after index.css.
+ */
+
+/* ---------- Final-frame guides (viewfinder frame lines) ---------- */
+
+.frame-guides {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* The rectangle Render will produce; everything outside it is dimmed like a viewfinder mask. */
+.frame-guides__rect {
+  position: absolute;
+  box-shadow:
+    0 0 0 1px rgba(255, 236, 205, 0.14),
+    0 0 0 100vmax rgba(5, 6, 7, 0.46);
+}
+
+.frame-guides__corner {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 0 solid rgba(244, 181, 92, 0.9);
+  /* A dark hairline first, so the marks read on bright sand and snow as well as on water. */
+  filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 3px rgba(255, 178, 82, 0.3));
+}
+
+.frame-guides__corner--tl {
+  left: 6px;
+  top: 6px;
+  border-left-width: 2px;
+  border-top-width: 2px;
+}
+
+.frame-guides__corner--tr {
+  right: 6px;
+  top: 6px;
+  border-right-width: 2px;
+  border-top-width: 2px;
+}
+
+.frame-guides__corner--bl {
+  left: 6px;
+  bottom: 6px;
+  border-left-width: 2px;
+  border-bottom-width: 2px;
+}
+
+.frame-guides__corner--br {
+  right: 6px;
+  bottom: 6px;
+  border-right-width: 2px;
+  border-bottom-width: 2px;
+}
+
+.frame-guides__label {
+  position: absolute;
+  right: 28px;
+  bottom: 7px;
+  padding: 3px 5px 3px 7px;
+  border-radius: 4px;
+  font: 600 9px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+  color: rgba(255, 215, 150, 0.85);
+  background: rgba(8, 9, 10, 0.42);
+  white-space: nowrap;
+}
+
+/* ---------- Terrain presets: a radio group that keeps its tiles in the tile grid ---------- */
+
+.tiles__radios {
+  display: contents;
+}
+
+/* ---------- Info toast (a notice, not a confirmation): wraps instead of overflowing ---------- */
+
+.toast.toast--info {
+  width: max-content;
+  max-width: min(460px, calc(100vw - 64px));
+  padding-top: 8px;
+  padding-bottom: 8px;
+  border-radius: 16px;
+  white-space: normal;
+  line-height: 1.35;
+}
+
+.toast.toast--info .toast__bead {
+  flex: none;
+  align-self: flex-start;
+}
+
+/* ---------- Link box actions ---------- */
+
+.link-fallback__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

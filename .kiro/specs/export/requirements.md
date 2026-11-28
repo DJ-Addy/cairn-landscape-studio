@@ -11,7 +11,8 @@ Property test from this spec: **P1** (link round-trip).
 ## Glossary
 
 - **Share link**: the app URL with the scene in its hash, `#scene=<encoded>`.
-- **Encoded scene**: the scene as JSON, deflated with fflate and written as base64url without padding.
+- **Encoded scene**: the scene as JSON, deflated with fflate against a frozen preset dictionary (`LINK_DICTIONARY`) and written as base64url without padding.
+- **Link format**: the encoding above. It is frozen: links already shared must keep opening, so `LINK_DICTIONARY` is never edited (`GOLDEN_PAYLOAD` in `src/scene/serialize.test.ts` pins it).
 - **Normalized scene**: the output of `normalizeScene`: every field present, in range and on its quantization grid.
 
 ## Requirements
@@ -40,7 +41,8 @@ _Traces to PRD: Export and share, "a link that reopens the same scene"; PRD prop
 1. WHEN any normalized scene `s` is encoded and decoded THE SYSTEM SHALL return a scene that deep-equals `s`: `decodeScene(encodeScene(s))` equals `s`. **(Property P1, `src/scene/serialize.test.ts`.)**
 2. WHEN a scene is encoded THE SYSTEM SHALL include the terrain seed, preset and every brush stroke, the sky preset, sun and haze, the material, the water toggle and level, and the camera.
 3. WHEN a scene is encoded THE SYSTEM SHALL produce only URL-safe characters (base64url, no padding), so the link survives chat apps and email.
-4. WHEN a scene with no brush strokes is encoded THE SYSTEM SHALL produce a hash under 400 characters.
+4. WHEN a scene with no brush strokes is encoded THE SYSTEM SHALL produce a hash under 400 characters (the default scene encodes to at most 64).
+5. WHEN a link made with an earlier build is opened THE SYSTEM SHALL decode it to the same scene, because the link format and its dictionary never change.
 
 ### Requirement 3: Copy the link
 
@@ -52,7 +54,7 @@ _Traces to PRD: Core flow step 6, "copy a link that reopens the exact scene"._
 
 1. WHEN the user chooses Copy link THE SYSTEM SHALL build the URL with `sceneToUrl(scene)` and write it to the clipboard.
 2. WHEN the copy succeeds THE SYSTEM SHALL confirm it with a short, non-blocking message.
-3. IF the clipboard is unavailable or blocked THEN THE SYSTEM SHALL show the link in a selectable field with a way to dismiss it, instead of failing silently.
+3. IF the clipboard is unavailable or blocked THEN THE SYSTEM SHALL show the link in a selectable field with a way to dismiss it, instead of failing silently; on a touch screen it SHALL say to press and hold the link to copy it, and offer a Share button where the browser has one.
 4. WHEN Copy link is used THE SYSTEM SHALL work in the editor and in the result view, without needing a render first.
 
 ### Requirement 4: Open a shared link
@@ -67,6 +69,8 @@ _Traces to PRD: Export and share; Non-goals, "Opening a shared scene on a phone 
 2. WHEN a shared scene loads THE SYSTEM SHALL rebuild the same heightmap from its seed, preset and strokes and render the same view.
 3. WHEN a shared link is opened on a phone THE SYSTEM SHALL show the scene and let the viewer render and download it (see the app-shell spec for the phone layout).
 4. WHEN a shared scene has loaded THE SYSTEM SHALL let the user keep editing it like any other scene, with the loaded scene as the first undo state.
+5. WHILE the user edits THE SYSTEM SHALL keep the address bar's `#scene=` hash on the open scene (replaced 700 ms after the last change, without adding history entries), so a reload or a copied address reopens what is on screen.
+6. WHEN a readable `#scene=` link is pasted into an open tab THE SYSTEM SHALL load it as one undo entry.
 
 ### Requirement 5: Bad links fail softly
 
@@ -76,9 +80,11 @@ _Traces to PRD: Goals, "no placeholder panels or dead buttons"; Risks, "A broken
 
 #### Acceptance Criteria
 
-1. IF the hash cannot be decoded (bad base64, bad deflate data, bad JSON) THEN THE SYSTEM SHALL return `null` from `decodeScene`, open the default scene and tell the user briefly that the link could not be read.
+1. IF the hash cannot be decoded at page load (bad base64, bad deflate data, bad JSON, a link cut short) THEN THE SYSTEM SHALL return `null` from `decodeScene` (`readSceneLink` reports `invalid`), open the default scene, say "That link could not be read, so Cairn opened the default scene." in a toast, and clear the bad hash from the address bar.
 2. IF the decoded scene has missing, extra or out-of-range fields THEN THE SYSTEM SHALL normalize it with `normalizeScene` and open the result.
 3. WHEN any string is passed to `decodeScene` THE SYSTEM SHALL never throw.
+4. IF a link arrives with characters outside the base64url alphabet glued to either end (the `.`, `,`, `)`, `>`, quotes and spaces that chat apps add) THEN THE SYSTEM SHALL ignore them and open the scene, without dropping any payload character, and SHALL show the clean link in the address bar.
+5. IF an unreadable `#scene=` link is pasted into an open tab THEN THE SYSTEM SHALL keep the scene that is open, say "That link could not be read, so Cairn kept the scene you had open." and put the open scene's link back in the address bar (the bare address when the open scene is the default one).
 
 ### Requirement 6: Privacy
 

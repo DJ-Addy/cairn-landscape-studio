@@ -30,7 +30,7 @@ _Traces to PRD: Terrain generator, "A 256 x 256 heightmap from fractal noise"._
 #### Acceptance Criteria
 
 1. WHEN `generateBase(seed, preset)` is called THE SYSTEM SHALL return a `Float32Array` of length 65 536 laid out as `y * 256 + x`.
-2. WHEN a base heightmap is generated THE SYSTEM SHALL keep every value finite and within [0, 1].
+2. WHEN a base heightmap is generated THE SYSTEM SHALL keep every value finite and within [0, 1], peaking at the preset's `relief` (1 for every preset except Dunes).
 3. WHEN a base heightmap is generated THE SYSTEM SHALL build it from multi-octave fractal noise, so that it shows large landforms and fine detail at the same time.
 4. WHEN a base heightmap is generated on the target hardware THE SYSTEM SHALL finish in under 50 ms.
 5. IF the seed is not a finite unsigned 32-bit integer THEN THE SYSTEM SHALL coerce it to one instead of throwing.
@@ -46,8 +46,10 @@ _Traces to PRD: Terrain generator, "with 5 presets"._
 1. THE SYSTEM SHALL offer exactly five presets, `peaks`, `mesa`, `dunes`, `archipelago` and `canyon`, each with a label and a one-line description in `TERRAIN_PRESETS`.
 2. WHEN the user picks a preset THE SYSTEM SHALL rebuild the terrain from the current seed and the new preset and show it in the preview on the next frame after the rebuild.
 3. WHEN two different presets are generated with the same seed THE SYSTEM SHALL produce visibly different landforms (for example sharp ridges, flat-topped mesas, wind-shaped dunes, islands in open water, a cut canyon).
-4. WHEN the user picks a preset THE SYSTEM SHALL record the change as one undo step.
-5. WHEN the user picks a preset THE SYSTEM SHALL frame the camera for it in the same undo step (tilt and distance from `PRESET_VIEWS`, yaw kept), so spires are seen low over the water and tablelands and gorges from higher up.
+4. WHEN the user picks a preset THE SYSTEM SHALL record the change as one undo step, starting afresh at the current seed (no strokes).
+5. WHEN the user picks a preset THE SYSTEM SHALL frame the camera for it in the same undo step (tilt and distance from `PRESET_VIEWS`, yaw kept), so spires are seen low over the water, tablelands and gorges from higher up, and the dunes from low and close.
+6. WHEN the Dunes preset is generated THE SYSTEM SHALL produce a sand sea: gentle relief (highest point 0.18), slopes no steeper than sand's angle of repose (`talus` 0.55, about 30°), so no material shows a snowline or cliff walls on it.
+7. WHEN the user picks the Dunes preset THE SYSTEM SHALL also apply its suggested look in the same undo step (material Sandstone, water off, from `PRESET_LOOKS`); every other preset SHALL keep the current material and water.
 
 ### Requirement 3: Randomize
 
@@ -124,7 +126,8 @@ _Traces to PRD: Export and share, "a link that reopens the same scene", applied 
 1. WHEN the user releases the pointer after a drag THE SYSTEM SHALL commit the stroke as one `BrushStroke` holding the dab centres actually applied, as integer texel coordinates, and as one undo step.
 2. WHEN `buildHeightmap(terrain)` replays the strokes over the base heightmap THE SYSTEM SHALL produce exactly the heightmap the user saw at the end of sculpting.
 3. WHEN dabs are recorded during a drag THE SYSTEM SHALL space consecutive dab centres at least `dabSpacing(radius)` texels apart, so long drags stay small in a share link.
-4. IF a scene holds more than 60 000 stroke points in total THEN THE SYSTEM SHALL cap it during normalization, so links stay within a usable length.
+4. IF a scene's strokes hold more than 60 000 dab centres in total (`MAX_STROKE_POINTS`) or would cost more than `MAX_STROKE_WORK` (20 000 000 units of `strokeWork`) to replay THEN THE SYSTEM SHALL drop the oldest strokes during normalization until both caps hold, so links stay a usable length and replay in about 100 ms.
+5. WHILE the user sculpts THE SYSTEM SHALL stop a stroke at the same caps and say so in a notice, so a session never holds more sculpting than its share link carries.
 
 ### Requirement 9: The brush lands under the cursor
 
@@ -134,6 +137,6 @@ _Traces to PRD: Sculpt brush._
 
 #### Acceptance Criteria
 
-1. WHEN the pointer moves over the viewport THE SYSTEM SHALL intersect the camera ray (`screenRay`, the same conventions as the shader) with the heightfield on the CPU using `pickTerrain`.
+1. WHEN the pointer moves over the viewport THE SYSTEM SHALL intersect the camera ray (`screenRay` with the preview's frame-fit `fovScale`, the same conventions as the shader) with the heightfield on the CPU using `pickTerrain`.
 2. WHEN the ray hits the terrain THE SYSTEM SHALL return the hit's uv, texel coordinates and world position, and the dab SHALL be centred on that texel.
 3. WHEN the ray misses the terrain (sky, beyond the edge) THE SYSTEM SHALL return `null`.

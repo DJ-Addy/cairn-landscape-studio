@@ -1,9 +1,19 @@
 import type { RenderStage } from './types';
 
-/** Seeds read as an 8-digit hex serial, split in two for legibility. */
+/** Seeds read in decimal, exactly as in the PNG's file name (cairn-<seed>.png). */
 export function formatSeed(seed: number): string {
-  const hex = (seed >>> 0).toString(16).toUpperCase().padStart(8, '0');
-  return `${hex.slice(0, 4)} ${hex.slice(4)}`;
+  return String(seed >>> 0);
+}
+
+/** Frames per second the live preview can draw, from the GPU time of one frame. */
+export function formatFps(frameMs: number): string {
+  const fps = frameMs > 0 ? 1000 / frameMs : 0;
+  return fps >= 240 ? '240+ fps' : Math.round(fps) + ' fps';
+}
+
+/** A compass bearing in whole degrees, 0 to 359 (359.6 reads as 0, not 360). */
+export function formatBearing(deg: number): string {
+  return (((Math.round(deg) % 360) + 360) % 360) + '°';
 }
 
 export function formatSeconds(ms: number): string {

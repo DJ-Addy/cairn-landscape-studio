@@ -140,6 +140,7 @@ export function Trackball({
         {lines.map((l, i) => (
           <path key={`b${i}`} d={l.back} className="trackball__back" />
         ))}
+        {lines.map((l, i) => (l.equator ? <path key={`g${i}`} d={l.front} className="trackball__glow" /> : null))}
         {lines.map((l, i) => (
           <path key={`f${i}`} d={l.front} className={l.equator ? 'trackball__equator' : 'trackball__front'} />
         ))}

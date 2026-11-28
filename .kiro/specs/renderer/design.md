@@ -43,29 +43,47 @@ export class CairnRenderer {
   setBrushCursor(c: { u: number; v: number; radius: number; mode: BrushMode } | null): void;
   setPreviewScale(scale: number): void;               // 0.25 to 1
   resize(): void;
-  renderPreview(): void;                              // no-op unless mode === 'preview'
+  getFrameFit(): FrameFit;                            // the final frame's rect in the canvas (CSS px) + fovScale
+  renderPreview(opts?: { scale?: number }): void;     // no-op unless mode === 'preview'; scale overrides for one frame
   startFinalRender(opts?: FinalRenderOptions): RenderJob;
   showPreview(): void;
   getStats(): { previewMs: number };
   dispose(): void;
 }
-export interface FinalRenderOptions { width?: number; height?: number; samples?: number; onProgress?: (p: RenderProgress) => void }
+export interface FinalRenderOptions { width?: number; height?: number; samples?: number; onProgress?: (p: RenderProgress) => void; timeBudgetMs?: number }
 export interface RenderProgress { stage: 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled'; progress: number; samples: number; targetSamples: number; elapsedMs: number }
 export interface RenderJob { readonly done: Promise<RenderResult | null>; cancel(): void }
 export interface RenderResult { width: number; height: number; samples: number; elapsedMs: number; toBlob(): Promise<Blob> }
 ```
 
-Defaults come from `src/scene/constants.ts`: `FINAL_RENDER_WIDTH` 1280, `FINAL_RENDER_HEIGHT` 720, `FINAL_RENDER_SAMPLES` 16.
+Defaults come from `src/scene/constants.ts`: `FINAL_RENDER_WIDTH` 1280, `FINAL_RENDER_HEIGHT` 720, `FINAL_RENDER_SAMPLES` 32. `FinalRenderOptions.timeBudgetMs` (default 18 000 ms of active render time, so hidden-tab time does not count) bounds the job: refinement samples that would not fit are dropped and the result reports the samples it reached.
 
 ### Programs
 
 - **Scene program** (the one shared ray-march shader, see `.kiro/steering/shaders.md`), assembled in `src/render/shaders.ts` from the chunks in `src/render/shaders/` (`common`, `terrain`, `material`, `sky`, `shade`, `main`), with the step limits as `PREVIEW_QUALITY` and `FINAL_QUALITY` side by side. A full-screen triangle; the fragment shader rebuilds the camera ray with the `screenRay` convention, marches the heightfield with steps that grow with distance and height above the surface, refines the hit by bisection, computes the normal from the heightmap, blends the material, marches a soft shadow ray towards the sun, handles the water plane and its single reflected ray, and applies haze. Uniforms carry the step budget, the sample jitter and the tile's place in the full frame, so a tile renders exactly the pixels it would in a whole-frame draw.
-- **Display programs** (`blocks.frag`, `composite.frag`). Show the coarse passes with nearest-neighbour upscaling, which is what makes the 16 px and 4 px blocks visible, and the accumulation buffer divided by its sample count, converted to sRGB and letterboxed to the job's aspect ratio. They only display; they never shade.
+- **Display programs** (`blocks.frag`, `composite.frag`). Show the coarse passes with nearest-neighbour upscaling, which is what makes the 16 px and 4 px blocks visible, and the accumulation buffer divided by its sample count, converted to sRGB (with a ±1 LSB triangular dither, so smooth gradients do not band) and drawn into the frame rect of `getFrameFit()`. They only display; they never shade.
 
 ### Preview
 
 - Draws into the canvas at `previewScale` × device pixels (default scale tuned for 30 fps on the integrated GPU), then upscales.
 - `renderPreview()` is called by the app's `requestAnimationFrame` loop only when something changed or the pointer is interacting. Frame time is smoothed into `getStats().previewMs`.
+- **Framing.** The final image is always 16:9 (1280 x 720) with the camera's vertical fov. The preview renders the whole canvas with `tanHalfFov × fovScale`, where `frameFit(canvasW, canvasH, 1280/720)` gives the largest centred 16:9 rect and `fovScale = canvasH / rect.h`, so that rect shows exactly what the final render shows and the rest of the canvas shows more of the same world around it. The app draws guides on the rect, and the render and result views fill exactly that rect, so pressing Render never jumps.
+
+### Quality constants
+
+`PREVIEW_QUALITY` and `FINAL_QUALITY` in `src/render/shaders.ts`, injected as `#define`s:
+
+| Constant | Preview | Final |
+| --- | --- | --- |
+| Primary march steps, step factor, min step | 200, 0.28, 0.0016 | 520, 0.2, 0.0008 |
+| Bisection refinement steps | 5 | 8 |
+| Max horizontal advance per step (`marchCap`, texels) | 1.25 | 1.25 (plus a hashed start offset per sample) |
+| Shadow steps, near-receiver step cap (`shadowCap`) | 22, 0.03 | 72, 0.016 |
+| Water shadow steps, AO taps | 12, 4 | 40, 10 |
+| Reflection steps, step factor, min step | 36, 0.6, 0.008 | 120, 0.42, 0.003 |
+| Cloud octaves, bump octaves | 4, 2 | 6, 4 (bump slope normalised so both tilt alike) |
+
+Measured on the AMD integrated GPU (Nov 28): preview 120-135 fps at 1440 x 900 on render-test `#bench` (7.4-8.3 ms per frame) and 59.8 fps (the display's rate) while orbiting in the app; the default scene's 1280 x 720 final render in 3.9-4.1 s with all 32 samples. Compiling the preview program blocks for about 1.4 s on this GPU; the final program compiles in the background (`KHR_parallel_shader_compile`) while the preview runs.
 
 ### Render job scheduler
 
@@ -76,7 +94,7 @@ Defaults come from `src/scene/constants.ts`: `FINAL_RENDER_WIDTH` 1280, `FINAL_R
 5. `refine`: samples 2 to N, each a whole-frame pass split into tiles, with a deterministic sub-pixel jitter (`uJitter`), averaged into the float accumulation buffer.
 6. `done`: read back once, resolve `done` with a `RenderResult` whose `toBlob()` encodes a PNG.
 
-Tiles are drawn in scanline order from the top of the image down. Each animation frame draws as many tiles as the GPU absorbed in the previous frame (a fence sync tells), so frames stay short on slow GPUs and the job finishes quickly on fast ones. The low-resolution passes are paced to a minimum duration so the coarse-to-fine sweep reads on screen even on a fast GPU; refinement stops early rather than overrun the time budget. `cancel()` sets a flag checked before each tile; the job then reports `cancelled`, resolves `null` and returns the canvas to the preview.
+Tiles are drawn in scanline order from the top of the image down. Each animation frame draws as many tiles as the GPU absorbed in the previous frame (a fence sync tells), so frames stay short on slow GPUs and the job finishes quickly on fast ones. The low-resolution passes are paced to a minimum duration so the coarse-to-fine sweep reads on screen even on a fast GPU; refinement stops early rather than overrun the time budget (`timeBudgetMs`, 18 s by default). The budget counts active render time: time while the page is hidden is not counted, and a stalled gap between frames counts at most 250 ms. The sample target is re-planned only from a settled cost measurement, and progress never goes backwards. `cancel()` sets a flag checked before each tile; the job then reports `cancelled`, resolves `null` and returns the canvas to the preview.
 
 ### Readback
 
@@ -93,7 +111,7 @@ Resolve the accumulation into an `RGBA8` sRGB target once, `readPixels`, flip ro
 
 - No WebGL2: `isSupported()` is false and the constructor throws an `Error` whose message the app shows as-is.
 - Compile or link failure: `console.error` with the program name and info log; the page sets `window.__cairn = { ready: false, error }`. The smoke test and the shader-smoke hook surface this.
-- Context loss: listen for `webglcontextlost`, cancel any job, stop drawing, and tell the app so it can show a reload message.
+- Context loss: listen for `webglcontextlost`. A running job is cancelled and the canvas returns to the preview on restore; a finished result is kept (its pixels are already in memory) and shown again, letterboxed, on restore.
 - Every shader output is finite (see the steering file), so one bad pixel cannot poison the accumulation.
 
 ## Testing Strategy
@@ -102,11 +120,15 @@ The renderer needs a GPU, so most checks run through the smoke test on the real 
 
 | Check | Where | What |
 | --- | --- | --- |
-| Tile plans | `src/render/*.test.ts` | For any output size, each pass's tiles cover every pixel exactly once and stay inside the frame |
-| Jitter | `src/render/*.test.ts` | Sample offsets lie in [-0.5, 0.5]² and are deterministic for a given sample index |
-| Letterbox | `src/render/*.test.ts` | The display rect keeps the job's aspect ratio inside any canvas size |
+| Tile plans | `src/render/finalJob.test.ts` | Each pass's tiles stay inside their target and cover every pixel exactly once (coarse and medium once, the full frame once per sample) |
+| Jitter | `src/render/render.test.ts` | Sample offsets start at the pixel centre, stay inside the pixel and are deterministic for a given sample index |
+| Helpers | `src/render/render.test.ts` | Half-float packing of heights, shader assembly maps lines back to their chunks, finite uniforms for every sky, material, sun and haze |
+| Letterbox and framing | `src/scene/math.test.ts` | `frameFit` is the largest centred rect of the frame's aspect in any viewport; a ray through a point of that rect in the widened preview equals the final render's ray there |
+| Scheduling | `src/render/finalJob.test.ts` | Against a simulated GPU: progress never goes back, hidden-tab time is not counted, slow GPUs get one target cut |
 | Shader compiles | `npm run smoke -- --page render-test.html --out shots/preview.png` | No console errors; the screenshot shows lit terrain and sky |
 | Final render | `npm run smoke -- --page "render-test.html#final" --out shots/final.png` | Coarse to fine completes; elapsed time reported |
 | Preview budget | smoke test with `--eval` reading `getStats().previewMs` | Under 33 ms at the default preview scale on the integrated GPU |
-| Final budget | 1280 x 720, 16 samples, timed on the integrated GPU | Under 20 s |
-| Cancel | manual and scripted in the app | Cancel during each stage returns to the preview within one frame; `done` resolves `null` |
+| Final budget | 1280 x 720, 32 samples, timed on the integrated GPU | Under 20 s (measured 3.9 s on an AMD integrated GPU) |
+| Cancel | `npm run e2e` | Cancel mid-render and `Esc` return to a live preview; `done` resolves `null` |
+| In the app | `npm run e2e` | A 1280 x 720 render passes coarse, medium and full and finishes under 20 s; the PNG is 1280 x 720 and not blank; the render lands on the preview's frame guides within 2 px on desktop and phone |
+| Context loss | `npm run smoke -- --page "render-test.html#lose"` | The renderer survives losing and restoring the context, and draws again |

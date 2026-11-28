@@ -1,8 +1,9 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { applyStroke, buildHeightmap, dabSpacing } from '../terrain';
-import type { BrushMode, TerrainState } from '../scene/types';
-import { StrokeRecorder } from './strokeRecorder';
+import { applyStroke, buildHeightmap, dabSpacing, dabWork } from '../terrain';
+import type { BrushMode, BrushStroke, TerrainState } from '../scene/types';
+import { capStrokes, MAX_STROKE_POINTS, MAX_STROKE_WORK } from '../scene/validate';
+import { budgetFits, StrokeRecorder, strokeBudget } from './strokeRecorder';
 import { TerrainSync } from './terrainSync';
 
 const BASE: TerrainState = { seed: 1234, preset: 'peaks', strokes: [] };
@@ -51,6 +52,57 @@ describe('live sculpting', () => {
       const d = Math.hypot(pts[2 * i] - pts[2 * i - 2], pts[2 * i + 1] - pts[2 * i - 1]);
       expect(d).toBeGreaterThanOrEqual(dabSpacing(20) - 1);
     }
+  });
+});
+
+describe('sculpt budget', () => {
+  it('stops a stroke where the share-link caps would be crossed, so the link carries the whole session', () => {
+    const live = BASE_MAP.slice();
+    // A scene already near the work cap: one dab of a radius-20 raise brush is left.
+    const cost = dabWork('raise', 20);
+    const heavy: BrushStroke = { mode: 'smooth', radius: 48, strength: 0.5, points: [] };
+    const perSmooth = dabWork('smooth', 48);
+    const smoothDabs = Math.floor((MAX_STROKE_WORK - cost) / perSmooth);
+    for (let i = 0; i < smoothDabs; i++) heavy.points.push(128, 128);
+    const budget = strokeBudget([heavy]);
+    expect(budget.work).toBeGreaterThanOrEqual(cost);
+    expect(budgetFits(budget, 'raise', 20)).toBe(true);
+    const rec = new StrokeRecorder(() => live, 'raise', 20, 0.5, budget);
+    rec.moveTo(20, 128);
+    rec.moveTo(220, 128);
+    const stroke = rec.toStroke()!;
+    const dabs = stroke.points.length / 2;
+    expect(dabs).toBe(Math.floor(budget.work / cost));
+    expect(rec.limited).toBe(true);
+    // Nothing the recorder refused reached the live map: replaying the stroke gives it exactly.
+    const replay = BASE_MAP.slice();
+    applyStroke(replay, stroke);
+    expect(replay).toEqual(live);
+    // And capStrokes (what a link keeps) keeps every stroke of the session.
+    const strokes = [heavy, stroke];
+    expect(capStrokes(strokes)).toBe(strokes);
+    expect(budgetFits(strokeBudget(strokes), 'raise', 20)).toBe(false);
+  });
+
+  it('counts dab centres against MAX_STROKE_POINTS too', () => {
+    const full: BrushStroke = { mode: 'raise', radius: 2, strength: 0.5, points: new Array(MAX_STROKE_POINTS * 2).fill(3) };
+    expect(strokeBudget([full]).dabs).toBe(0);
+    expect(budgetFits(strokeBudget([full]), 'raise', 2)).toBe(false);
+    const live = BASE_MAP.slice();
+    const rec = new StrokeRecorder(() => live, 'raise', 2, 0.5, strokeBudget([full]));
+    rec.moveTo(40, 40);
+    expect(rec.toStroke()).toBeNull();
+    expect(rec.limited).toBe(true);
+    expect(live).toEqual(BASE_MAP);
+  });
+
+  it('leaves ordinary sculpting alone', () => {
+    const live = BASE_MAP.slice();
+    const rec = new StrokeRecorder(() => live, 'raise', 14, 0.5, strokeBudget([]));
+    rec.moveTo(10, 10);
+    rec.moveTo(240, 240);
+    expect(rec.limited).toBe(false);
+    expect(rec.toStroke()!.points.length).toBeGreaterThan(20);
   });
 });
 
