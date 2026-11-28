@@ -121,6 +121,35 @@ The app shell is the studio itself: one dark, tactile workspace in the spirit of
 
 Spec: [requirements](.kiro/specs/app-shell/requirements.md) · [design](.kiro/specs/app-shell/design.md) · [tasks](.kiro/specs/app-shell/tasks.md)
 
+### atmosphere
+
+The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a procedural cloud deck with coverage and altitude knobs, and low-lying ground fog that pools in valleys and over water. Both effects are driven by the same fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (which today exists only as fixed per-preset data with no user controls) and adds ground fog as a companion effect.
+
+- Cloud deck controls
+- Ground fog controls
+- Atmosphere section in the Sky & Light panel
+- Sky presets suggest atmosphere values
+- Scene model extension and normalization
+- Shader integration within GPU budget
+- Atmosphere state travels with the scene
+
+Spec: [requirements](.kiro/specs/atmosphere/requirements.md)
+
+### Primitive objects
+
+Primitive objects place geometric shapes directly in the landscape and render them through the same ray marcher as the terrain, so they cast shadows, appear in water reflections and fade into haze alongside the mountains. This spec covers the PRD stretch item **Primitive objects**: "Spheres and stacked stones placed on the terrain and included in the render," expanded to a classic set of six kinds — sphere, cube, cylinder, cone, torus, and a stacked-stones cairn — with six object-specific materials and an Objects panel in the studio.
+
+- Place and arrange objects
+- Select and edit objects
+- Six object kinds
+- Six object materials
+- Objects in the render
+- Performance with 12 objects
+- Objects panel layout
+- Objects travel with the scene
+
+Spec: [requirements](.kiro/specs/objects/requirements.md)
+
 ### Sample gallery
 
 The sample gallery puts six ready-made scenes on a first-visit strip and behind a persistent **Scenes** button in the top bar, so a new visitor can open a polished landscape with one click instead of building from scratch. This spec covers the PRD stretch goal **Sample gallery**: "6 ready scenes on the start screen, one click to open." It tests the property that every sample is already normalized and survives the P1 link round-trip.
@@ -132,7 +161,20 @@ The sample gallery puts six ready-made scenes on a first-visit strip and behind 
 - Thumbnails
 - Share links and undo
 
-Spec: [requirements](.kiro/specs/sample-gallery/requirements.md)
+Spec: [requirements](.kiro/specs/sample-gallery/requirements.md) · [design](.kiro/specs/sample-gallery/design.md) · [tasks](.kiro/specs/sample-gallery/tasks.md)
+
+### terrain-shaping
+
+The terrain shaping controls let users tune the character of a generated landscape before they reach for the sculpt brush. Three parameters apply to the generated base heightmap, in a deterministic post-processing pass that runs between `generateBase` and the replay of brush strokes:
+
+- Roughness control
+- Erosion control
+- Terrace control
+- Shape section in the Terrain panel
+- Same seed, preset and shape give the same heightmap (P2 extended)
+- Shape state travels with the scene (P1 extended)
+
+Spec: [requirements](.kiro/specs/terrain-shaping/requirements.md)
 <!-- features:end -->
 
 ## Controls
