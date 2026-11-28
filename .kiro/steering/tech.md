@@ -138,3 +138,31 @@ AMD Radeon integrated GPU). Measure there, not on a discrete card.
 - Small focused modules with a short header comment that says what the module is for.
 - Comments explain why, not what.
 - Pure functions for terrain, materials and serialization; side effects live in `src/app`.
+
+## Where tests live
+
+Test files are not always next to the module whose behaviour they check. The table below maps
+every test file to the spec(s) it covers and the main behaviour it verifies, so a failure can
+be traced to the right spec without reading every file.
+
+| Test file | Spec(s) | Main behaviour checked |
+| --- | --- | --- |
+| `src/scene/serialize.test.ts` | export | **P1** link round-trip (encode → decode gives the same scene), `sceneToUrl` / `sceneFromLocation`, bad input safety (garbage, bombs, truncated links), trailing-punctuation tolerance, `readSceneLink` status values, `GOLDEN_PAYLOAD` format stability |
+| `src/scene/validate.test.ts` | export, terrain | `normalizeScene`: never throws, all fields in range, idempotent, fills missing fields, rejects bad ids/types/NaN; stroke quantization and drop rules; `capStrokes` point and work caps; worst-case replay time; `scenesEqual` |
+| `src/scene/store.test.ts` | app-shell | Undo/redo order and stack limits; coalescing and `endCoalesce`; camera moves never recorded; undo restores non-camera fields but keeps live camera; `initialScene`; `listenForSceneLinks` (pasted links, `onInvalid`, stop); React hooks (`useScene`, `useHistory`) |
+| `src/scene/math.test.ts` | renderer | `frameFit`: largest centred rect, correct `fovScale`, no NaN on bad input; `screenRay`: vertical fov at every aspect, widened by `fovScale`; WYSIWYG law: frame-rect preview rays match final render rays exactly |
+| `src/terrain/generate.test.ts` | terrain | **P2** determinism; heights in [0, 1]; preset relief and character (Dunes as a low sand sea, Archipelago islands); border fade; generation time under 100 ms |
+| `src/terrain/brush.test.ts` | terrain | **P3** no dab or stroke pushes height outside [0, 1]; dirty rect never leaks outside changed texels; `applyStroke` replays exactly as individual dabs; raise/lower falloff; smooth behaviour; dab spacing; `dabWork` / `strokeWork` pricing; `unionRect` |
+| `src/terrain/heightfield.test.ts` | terrain | `buildHeightmap` replays base + strokes in order; fresh array on every call; `sampleHeight` bilinear interpolation and UV clamping; `randomSeed` uint32 range |
+| `src/terrain/pick.test.ts` | terrain | Vertical ray hits the correct texel and height; oblique camera ray finds the first surface crossing; miss cases (upward, outside tile, degenerate direction, NaN); unnormalized direction gives the same result; pick time under 0.5 ms |
+| `src/terrain/thumbnail.test.ts` | terrain | Correct pixel count and full opacity at every size; upper-left lit slopes brighter than lower-right; deterministic output |
+| `src/materials/blend.test.ts` | materials | **P4** blend weights non-negative, sum to 1 at every height and slope; out-of-range inputs clamp correctly; each layer dominant in its zone; `band` monotone and matches smoothstep |
+| `src/materials/materials.test.ts` | materials | Exactly five material ids; finite colours in [0, 1] on all four layers; blend thresholds ordered; specular and gloss terms sane |
+| `src/sky/presets.test.ts` | sky | Every `SkyPresetId` present; suggested sun/haze already normalized; Clear preset matches the default scene |
+| `src/render/render.test.ts` | renderer | `toHalf` encoding and round-trip; `assembleShader` chunk mapping; `jitter` pixel coverage; `buildSceneUniforms` produces finite values for every sky preset, material, sun and haze |
+| `src/render/finalJob.test.ts` | renderer | Tile coverage (each pass covers every pixel exactly once); progress never goes backwards; fast GPU gets all 32 samples; slow GPU cuts target once and holds the budget; hidden-tab time excluded from render time; frozen-tab stall capped; GPU-bound frames; `FinalJob` cleans up its visibility listener |
+| `src/ui/domeMath.test.ts` | sky, app-shell | Dome geometry (zenith at centre, horizon on rim, heading-up orientation); sun round-trip through dome to 0.1°; `domeToSun` clamps to scene ranges; compass clockwise; `azimuthToBearing` / `bearingToAzimuth` round-trip; `overheadSky` swatch transform; stage labels; seed and bearing formatters |
+| `src/app/sculptSync.test.ts` | terrain, app-shell | **Live sculpt replay**: dabs recorded by `StrokeRecorder` replay to exactly the live heightmap (the property that is in `src/app`, not `src/terrain`); dab spacing along a drag; sculpt budget stops a stroke at the share-link cap; `TerrainSync` skips a rebuild when the recorded stroke is appended, rebuilds on seed/preset change |
+| `src/app/framing.test.ts` | terrain, sky | `suggestedSun` sinks framed lights as the camera tilts down, keeps the angle from the view, stays in range; `PRESET_VIEWS` cameras survive `normalizeScene` unchanged |
+| `src/app/appLogic.test.ts` | app-shell, materials | `keepEyeAboveWater`: lifts any camera above any water level on the link grid, leaves good views unchanged; Dunes preset applies its sand-sea look (sandstone, water off) in one step; `withWaterSwitched` floods Dunes troughs; keyboard shortcuts (`R`, `[`, `]`, `z`, `Z`, `y`, `Escape`, `1`–`3`) |
+| `scripts/e2e.mjs` | all specs | Core flow end-to-end on a real GPU: preset pick, randomize, sculpt, sky dome drag, sky presets, haze, material, water level, render (coarse-to-fine, 1280 × 720, under 20 s), PNG download, share link round-trip, cancel; undo/redo; preview frame rate while orbiting; frame-guide alignment; water-level edge cases; Dunes look; garbage/truncated/trailing-dot links; sculpt-cap notice; phone and layout cases |

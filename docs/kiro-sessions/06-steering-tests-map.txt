@@ -1,0 +1,103 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+Let me read the existing test files to build an accurate map.
+[tool] List all test files under src/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all test files under src/
+[tool] List all test files under src/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all test files under src/
+[tool] List all test files under src/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all test files under src/
+[tool] List all test files under src/
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: List all test files under src/
+[tool] Check workspace root
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Check workspace root
+PowerShell is blocked. I'll read the files directly.
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Let me read the remaining test files before editing.
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me check the e2e script briefly for its coverage scope:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+I have everything I need. Now let me read the current tech.md to find the right insertion point:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now I have everything. I'll append the new section at the end of the file:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Let me verify the result looks correct at the end of the file:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+The section is in place. Here is what was added and why each decision was made.
+
+**What changed:** A new `## Where tests live` section was appended to `.kiro/steering/tech.md`, after the existing "Code quality" section. Nothing else in the file was touched.
+
+**The table covers all 18 test files plus `scripts/e2e.mjs`, built from reading each file:**
+
+- `src/app/sculptSync.test.ts` gets special emphasis because it is the file the audit missed. Its row calls out explicitly that the live-sculpt-replay property lives in `src/app`, not `src/terrain`, and names the `StrokeRecorder` / `TerrainSync` classes so the connection to terrain behaviour is clear even without opening the file.
+
+- Files whose scope is not obvious from their path (`src/ui/domeMath.test.ts` covering sky and app-shell, `src/app/appLogic.test.ts` covering water-guard logic and material preset behaviour, `src/app/framing.test.ts` covering sky `suggestedSun`) are mapped to their actual specs so an audit never mistakes folder name for coverage.
+
+- `scripts/e2e.mjs` is included with `all specs` in the spec column, since it is the integration safety net across the whole core flow.
+
+- The four PRD property ids (P1–P4) are bolded in the rows where they appear, matching the convention already in the "Testing conventions" section above.

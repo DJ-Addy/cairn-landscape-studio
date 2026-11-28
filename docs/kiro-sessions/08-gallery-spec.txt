@@ -1,0 +1,118 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[tool] Read File
+[tool] status: InProgress
+[tool] List Directory
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Failed: Read File
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me check the existing scene constants and what terrain presets look like, so I can design the samples correctly:
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+Now let me look at the sky presets and app-shell design to understand existing UI pattern for top-bar controls:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+I now have everything I need to write all three spec files. Let me create the directory and write them:
+[tool] Create the sample-gallery spec directory
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Create the sample-gallery spec directory
+[tool] Create the sample-gallery spec directory
+[denied] tool permission approval is not supported in non-interactive mode. Use --trust-tools=run_command to auto-approve this tool, or --trust-all-tools to auto-approve every tool.
+[tool] status: Failed: Create the sample-gallery spec directory
+[tool] Sub-agent: spec-task-execution
+[tool] status: Failed: Sub-agent: spec-task-execution: The spec-task-execution child is not ready. Mark this exact task as in_progress and wait for that update to succeed, then retry the child dispatch.
+[tool] Sub-agent: feature-design-first-workflow
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Write File
+[tool] status: Pending
+[tool] status: Completed
+[tool] Write File
+[tool] status: Pending
+[tool] status: Completed
+[tool] Write File
+[tool] status: Pending
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] Grep Search
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+[tool] status: Completed
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+[tool] status: Completed
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+[tool] status: Completed
+The requirements.md has a title format error (the validator wants `# Requirements Document` but the export spec uses `# Requirements: <Name>`). Let me check the existing export spec's validation status to confirm this is a pre-existing project-wide pattern, then fix the title:
+[tool] status: Completed
+The same error exists in every existing spec — it's a known project-wide pattern where all specs use `# Requirements: <Name>` instead of the validator's expected `# Requirements Document`. The error is structural to the project convention and not something to fix in this spec alone. All other results are warnings only (missing optional sections that the project deliberately omits).
+
+Let me do a quick read of all three files to confirm they look right:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+All three files look correct and complete. Here's a summary of what was written:
+
+---
+
+**`.kiro/specs/sample-gallery/requirements.md`** — Six requirements:
+1. Sample data integrity and normalization (pre-normalized, no strokes, 6 unique original entries, in-range values)
+2. Opening a sample (one click, one undo entry, heightmap rebuild, no blocking)
+3. First-visit strip (shown once, dismissible, `localStorage` key `cairn.gallery.dismissed`, works in private windows)
+4. Scenes button in the top bar (always visible, opens/closes gallery panel)
+5. Thumbnails (`reliefThumbnail` size 32, cached per session)
+6. Share links and undo (normal code paths, P1 round-trip on every sample)
+
+**`.kiro/specs/sample-gallery/design.md`** — Mermaid flowchart, TypeScript interface blocks for `SampleScene`, `getSampleThumbnail`, `GalleryEntry`, `GalleryModel`, `GalleryStrip`, `ScenesButton`, and additions to `StudioModel`/`StudioActions`. Full data model table for all 6 samples with exact specified values. Error handling table covering `localStorage` failures and thumbnail errors. Testing strategy table.
+
+**`.kiro/specs/sample-gallery/tasks.md`** — Seven tasks in dependency order with a wave graph: sample data → tests → thumbnails → UI components → view-model wiring → e2e check → manual verification. All subtasks have `_Requirements:` traces.
+
+The title format error (`# Requirements: Sample gallery` vs. `# Requirements Document`) matches every other spec in the project — it's the existing project-wide convention, present identically in the export spec.

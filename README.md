@@ -120,6 +120,19 @@ The app shell is the studio itself: one dark, tactile workspace in the spirit of
 - Accessible and calm
 
 Spec: [requirements](.kiro/specs/app-shell/requirements.md) · [design](.kiro/specs/app-shell/design.md) · [tasks](.kiro/specs/app-shell/tasks.md)
+
+### Sample gallery
+
+The sample gallery puts six ready-made scenes on a first-visit strip and behind a persistent **Scenes** button in the top bar, so a new visitor can open a polished landscape with one click instead of building from scratch. This spec covers the PRD stretch goal **Sample gallery**: "6 ready scenes on the start screen, one click to open." It tests the property that every sample is already normalized and survives the P1 link round-trip.
+
+- Sample data integrity and normalization
+- Opening a sample
+- First-visit strip
+- Scenes button in the top bar
+- Thumbnails
+- Share links and undo
+
+Spec: [requirements](.kiro/specs/sample-gallery/requirements.md)
 <!-- features:end -->
 
 ## Controls
