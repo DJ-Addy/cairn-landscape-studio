@@ -3,7 +3,8 @@
 **A browser landscape studio.** Shape a terrain, set a sky, pick a material, and watch a
 ray-traced render resolve pass by pass. No install, no login, no server.
 
-**Live demo:** TODO: add the GitHub Pages URL after the first deploy.
+**Live demo:** https://dj-addy.github.io/cairn-landscape-studio/ (tested in desktop Chrome;
+a shared link also opens on a phone).
 
 ![The Cairn studio: terrain, sculpt, material and water racks on the left, the live preview of snow-tipped spires rising from calm water in the middle, and the sky dome, view and Render controls on the right](docs/screenshot.png)
 

@@ -26,12 +26,11 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
 ## Repo checks to run
 
 0. Git and deploy. The local branch is `main`, and `.github/workflows/deploy.yml` deploys on
-   every push to `main` (it also accepts `master`). State on Nov 28: one initial commit on
-   `main`; the review fixes made after it are not committed; there is no remote yet. Before
-   Dec 1: commit the current work (honest dates, no backdating; `KIRO_LOG.md` explains the
-   history), create the public GitHub repo, push `main`, set Settings → Pages → Source to
-   "GitHub Actions", and check that the `github-pages` environment's deployment-branch rule
-   allows `main`.
+   every push to `main` (it also accepts `master`). State on Nov 28: `main` is pushed to the
+   public repo https://github.com/DJ-Addy/cairn-landscape-studio, Pages is set to deploy from
+   GitHub Actions, the `github-pages` environment allows `main`, and the site is live at
+   https://dj-addy.github.io/cairn-landscape-studio/. Keep committing with honest dates (no
+   backdating); `KIRO_LOG.md` explains the history.
 1. `npm ci && npm test && npm run build` pass from a clean clone, and `npm run e2e` passes on a
    machine with Chrome or Edge (61 checks on Nov 28).
 2. The deploy workflow is green and the Pages URL works in a private window, on desktop Chrome
