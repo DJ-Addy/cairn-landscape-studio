@@ -1,0 +1,41 @@
+---
+inclusion: manual
+---
+
+# Submission checklist (load with `#submission`)
+
+Use this before the Dec 1 deploy, on Dec 2 for the write-up, and on Dec 3 before pressing
+Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
+
+## From the Devpost page and the official rules (copied from the PRD)
+
+- [ ] Registered on Devpost for Kiroween 2026
+- [ ] Category set to Resurrection, and each bonus prize selected
+- [ ] Public GitHub repo holding all source, assets and run instructions
+- [ ] Open source license file, showing in the repo's About section
+- [ ] /.kiro at the repo root and absent from .gitignore
+- [ ] URL to the working app, free to test with no login
+- [ ] Text description of features and functionality
+- [ ] Demo video under three minutes, public on YouTube, showing the app running
+- [ ] No third-party trademarks or copyrighted music in the video
+- [ ] Write-up of how Kiro was used
+- [ ] Blog post URL and social post URL added to the form
+- [ ] Any pre-existing code disclosed
+- [ ] Submitted before Dec 4, 2:00 PM Pacific
+
+## Repo checks to run
+
+1. `npm ci && npm test && npm run build` pass from a clean clone.
+2. The deploy workflow is green and the Pages URL works in a private window, on desktop Chrome
+   and on a phone (open a shared link; it must show the scene).
+3. The 60-second judge path works on the public URL: open, change preset, change sky, Render,
+   Download PNG, Copy link, open the link in a new private window, same scene.
+4. Originality: search the shipped interface for the original program's name. It may appear
+   only in `README.md` (credits line) and planning docs, never in `src/`, `index.html`,
+   `public/` or the built `dist/`. No copied icons, textures, presets, sample scenes or
+   screenshots.
+5. README: the live demo URL and `docs/screenshot.png` TODOs are replaced; the feature list is
+   current (`node scripts/readme-features.mjs` reports no change).
+6. `.kiro/specs/*/tasks.md`: tasks are ticked only where the work is confirmed working.
+7. `KIRO_LOG.md` has an entry for every build day, written from what actually happened.
+8. The video says what inspired Cairn without showing the original's interface or logo.

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
+    <title>Cairn renderer test</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #101113; overflow: hidden; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      #png { position: fixed; left: 0; top: 0; display: none; }
+      #hud { position: fixed; left: 8px; bottom: 6px; font: 12px/1.4 ui-monospace, monospace; color: #cfd3da; text-shadow: 0 1px 2px #000; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+    <img id="png" alt="" />
+    <div id="hud"></div>
+    <script type="module" src="/src/render/renderTest.ts"></script>
+  </body>
+</html>

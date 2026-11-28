@@ -1,0 +1,203 @@
+/**
+ * The scene store: one module-level Scene, immutable updates, snapshot undo/redo, and
+ * React bindings through useSyncExternalStore.
+ *
+ * The store already holds initialScene() when this module loads (the #scene= link, else
+ * DEFAULT_SCENE), so the app does not need to seed it.
+ *
+ * The store does not normalize what it is given (that would rebuild the stroke arrays on
+ * every slider tick and defeat reference checks). Callers keep values in range using
+ * src/scene/constants.ts; anything that leaves the app goes through normalizeScene.
+ */
+import { useRef, useSyncExternalStore } from 'react';
+import { DEFAULT_SCENE } from './defaults';
+import { sceneFromLocation } from './serialize';
+import type { Scene } from './types';
+import { normalizeScene, scenesEqual } from './validate';
+
+/** Most undo entries kept; older ones are forgotten. */
+export const HISTORY_LIMIT = 200;
+/** Updates with the same coalesceKey at most this far apart merge into one undo entry. */
+export const COALESCE_WINDOW_MS = 800;
+
+export interface UpdateOptions {
+  /** 'push' (default) records an undo entry; 'skip' changes the scene without touching history. */
+  history?: 'push' | 'skip';
+  /** Consecutive pushes with the same key within COALESCE_WINDOW_MS share one undo entry. */
+  coalesceKey?: string;
+}
+
+export interface HistoryState {
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+/** The scene to start a session with: the one in the page's #scene= link, else the default. */
+export function initialScene(): Scene {
+  return sceneFromLocation() ?? DEFAULT_SCENE;
+}
+
+let current: Scene = initialScene();
+let past: Scene[] = [];
+let future: Scene[] = [];
+/** The open coalescing group: its key and when it last received an update. */
+let group: { key: string; at: number } | null = null;
+let historyState: HistoryState = { canUndo: false, canRedo: false };
+const listeners = new Set<() => void>();
+
+/** Swaps in a new HistoryState object only when a flag changed, so the hook snapshot stays stable. */
+function refreshHistoryState(): void {
+  const canUndo = past.length > 0;
+  const canRedo = future.length > 0;
+  if (canUndo !== historyState.canUndo || canRedo !== historyState.canRedo) {
+    historyState = { canUndo, canRedo };
+  }
+}
+
+/** Calls every listener even if one throws, then rethrows the first error. */
+function emit(): void {
+  refreshHistoryState();
+  let failed = false;
+  let firstError: unknown;
+  for (const listener of [...listeners]) {
+    try {
+      listener();
+    } catch (error) {
+      if (!failed) {
+        failed = true;
+        firstError = error;
+      }
+    }
+  }
+  if (failed) throw firstError;
+}
+
+export function getScene(): Scene {
+  return current;
+}
+
+export function getHistory(): HistoryState {
+  return historyState;
+}
+
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/**
+ * Applies recipe to the current scene. The recipe must return a new object for anything it
+ * changes (and may share untouched parts). Returning the same object, or an equal scene
+ * (say, re-picking the selected preset), is a no-op: no notification, no undo entry.
+ */
+export function updateScene(recipe: (s: Scene) => Scene, opts: UpdateOptions = {}): void {
+  const next = recipe(current);
+  if (next === current || scenesEqual(next, current)) return;
+
+  if (opts.history === 'skip') {
+    group = null;
+  } else {
+    const now = Date.now();
+    const key = opts.coalesceKey;
+    const merges =
+      key !== undefined && group !== null && group.key === key && now - group.at <= COALESCE_WINDOW_MS && past.length > 0;
+    if (!merges) {
+      past.push(current);
+      if (past.length > HISTORY_LIMIT) past.splice(0, past.length - HISTORY_LIMIT);
+    }
+    group = key === undefined ? null : { key, at: now };
+    future = [];
+  }
+  current = next;
+  emit();
+}
+
+export function setScene(scene: Scene, opts?: UpdateOptions): void {
+  updateScene(() => scene, opts);
+}
+
+export function undo(): void {
+  const previous = past.pop();
+  if (previous === undefined) return;
+  future.push(current);
+  current = previous;
+  group = null;
+  emit();
+}
+
+export function redo(): void {
+  const next = future.pop();
+  if (next === undefined) return;
+  past.push(current);
+  current = next;
+  group = null;
+  emit();
+}
+
+export function useScene(): Scene {
+  return useSyncExternalStore(subscribe, getScene, getScene);
+}
+
+/** Object.is, or same keys with Object.is values for two arrays or two plain objects. */
+function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const protoA: unknown = Object.getPrototypeOf(a);
+  if (protoA !== Object.getPrototypeOf(b) || (protoA !== Object.prototype && protoA !== Array.prototype)) return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  const keys = Object.keys(ra);
+  if (keys.length !== Object.keys(rb).length) return false;
+  return keys.every((k) => Object.prototype.hasOwnProperty.call(rb, k) && Object.is(ra[k], rb[k]));
+}
+
+/**
+ * Subscribes to a slice of the scene. The component re-renders only when the selected value
+ * changes: compared with Object.is, or shallowly when the selector returns a plain object or
+ * array, so `s => ({ az: s.sky.sun.azimuth, el: s.sky.sun.elevation })` is fine.
+ */
+export function useSceneSelector<T>(selector: (s: Scene) => T): T {
+  const cache = useRef<{ scene: Scene; selector: (s: Scene) => T; value: T } | null>(null);
+  const getSnapshot = (): T => {
+    const scene = current;
+    const hit = cache.current;
+    if (hit !== null && hit.scene === scene && hit.selector === selector) return hit.value;
+    const fresh = selector(scene);
+    const value = hit !== null && shallowEqual(hit.value, fresh) ? hit.value : fresh;
+    cache.current = { scene, selector, value };
+    return value;
+  };
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useHistory(): HistoryState {
+  return useSyncExternalStore(subscribe, getHistory, getHistory);
+}
+
+/**
+ * Opens the scene from a #scene= link pasted into an already open tab (a hash change does
+ * not reload the page). The load is one undo entry. A hash that holds the current scene,
+ * such as one the app wrote itself, is ignored. Returns a function that stops listening.
+ */
+export function listenForSceneLinks(): () => void {
+  const target = (globalThis as { window?: Window }).window;
+  if (target === undefined) return () => {};
+  const onHashChange = (): void => {
+    const linked = sceneFromLocation();
+    if (linked !== null && !scenesEqual(linked, normalizeScene(current))) setScene(linked);
+  };
+  target.addEventListener('hashchange', onHashChange);
+  return () => target.removeEventListener('hashchange', onHashChange);
+}
+
+/** Test helper: replaces the scene and forgets all history. */
+export function __resetStoreForTests(scene: Scene = DEFAULT_SCENE): void {
+  current = scene;
+  past = [];
+  future = [];
+  group = null;
+  emit();
+}

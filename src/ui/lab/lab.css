@@ -1,0 +1,117 @@
+/* Dev gallery only: a painted dusk landscape standing in for the renderer, and the state switcher. */
+
+.lab-scene {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #000;
+}
+
+.lab-scene > div {
+  position: absolute;
+  inset: 0;
+}
+
+.lab-scene__sky {
+  background:
+    radial-gradient(140% 70% at 50% 0%, #1b1d44 0%, rgba(27, 29, 68, 0) 60%),
+    linear-gradient(to bottom, #262857 0%, #5a4579 30%, #b46b70 50%, #eb9a62 60%, #f6c182 66%);
+}
+
+.lab-scene__sun {
+  background:
+    radial-gradient(circle at 64% 58%, #fff7dc 0, #ffe7b0 1.6%, rgba(255, 196, 120, 0.55) 3%, rgba(255, 160, 90, 0) 22%);
+}
+
+.lab-scene__far {
+  background: linear-gradient(to bottom, #6d5274 0%, #9b6c78 40%, #c88a7a 100%);
+  clip-path: polygon(0 62%, 6% 55%, 12% 58%, 19% 47%, 26% 53%, 33% 44%, 41% 51%, 47% 46%, 55% 55%, 63% 49%, 71% 56%, 78% 50%, 86% 57%, 93% 52%, 100% 58%, 100% 70%, 0 70%);
+  opacity: 0.85;
+}
+
+.lab-scene__mid {
+  background:
+    linear-gradient(115deg, rgba(255, 210, 160, 0.35) 0%, rgba(255, 210, 160, 0) 30%),
+    linear-gradient(to bottom, #e9ddd2 0%, #8f7b80 12%, #4b3f52 30%, #2a2534 70%);
+  clip-path: polygon(0 74%, 8% 61%, 14% 64%, 22% 50%, 27% 41%, 31% 45%, 36% 39%, 42% 52%, 48% 57%, 54% 48%, 60% 55%, 67% 46%, 72% 52%, 80% 60%, 88% 56%, 95% 64%, 100% 62%, 100% 80%, 0 80%);
+}
+
+.lab-scene__near {
+  background:
+    linear-gradient(100deg, rgba(240, 150, 90, 0.35), rgba(240, 150, 90, 0) 40%),
+    linear-gradient(to bottom, #3d3542 0%, #231f29 50%, #15131a 100%);
+  clip-path: polygon(0 78%, 10% 72%, 18% 76%, 30% 69%, 40% 75%, 50% 73%, 62% 78%, 74% 71%, 85% 75%, 100% 70%, 100% 84%, 0 84%);
+}
+
+.lab-scene__water {
+  top: 80% !important;
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 220, 180, 0.07) 0 1px, rgba(0, 0, 0, 0) 1px 6px),
+    radial-gradient(18% 40% at 64% 0%, rgba(255, 200, 140, 0.55), rgba(255, 200, 140, 0) 100%),
+    linear-gradient(to bottom, #a8676a 0%, #4e3c5c 40%, #1c1a30 100%);
+}
+
+.lab-scene__haze {
+  background: linear-gradient(to bottom, rgba(240, 170, 130, 0) 40%, rgba(240, 170, 130, 0.22) 62%, rgba(240, 170, 130, 0) 80%);
+}
+
+.lab-scene__blocks {
+  left: 38% !important;
+  backdrop-filter: blur(9px) saturate(1.1);
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.16) 0 1px, rgba(0, 0, 0, 0) 1px 16px),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.16) 0 1px, rgba(0, 0, 0, 0) 1px 16px);
+  box-shadow: -1px 0 0 rgba(255, 220, 160, 0.4);
+}
+
+.lab-phone {
+  width: 390px;
+  height: 844px;
+  margin: 24px auto;
+  overflow: hidden;
+  border-radius: 36px;
+  box-shadow:
+    0 0 0 10px #0a0a0b,
+    0 0 0 11px #3a3c41,
+    0 30px 60px rgba(0, 0, 0, 0.6);
+}
+
+@media (max-width: 760px) {
+  .lab-phone {
+    width: auto;
+    height: 100dvh;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+.lab-phone .studio--narrow {
+  height: 100%;
+}
+
+.lab-switch {
+  position: fixed;
+  right: 14px;
+  bottom: 52px;
+  z-index: 50;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  font: 500 10px/1 var(--font-ui);
+  background: rgba(0, 0, 0, 0.7);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.lab-switch a {
+  padding: 5px 7px;
+  border-radius: 5px;
+  color: var(--ink-3);
+  text-decoration: none;
+}
+
+.lab-switch a.is-active {
+  color: #111;
+  background: var(--amber);
+}

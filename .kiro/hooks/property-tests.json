@@ -1,0 +1,41 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "property-tests-terrain",
+      "description": "When a file in src/terrain/ is saved, run the terrain tests, including P2 (same seed and preset, same heightmap) and P3 (brush strokes keep heights in 0 to 1).",
+      "trigger": "PostFileSave",
+      "matcher": "src[\\\\/]terrain[\\\\/][^\\\\/]+\\.ts$",
+      "action": {
+        "type": "command",
+        "command": "npx vitest run src/terrain --passWithNoTests"
+      },
+      "timeout": 120,
+      "enabled": true
+    },
+    {
+      "name": "property-tests-scene",
+      "description": "When a file in src/scene/ is saved, run the scene tests, including P1 (a scene saved to a link and loaded back is the same scene).",
+      "trigger": "PostFileSave",
+      "matcher": "src[\\\\/]scene[\\\\/][^\\\\/]+\\.ts$",
+      "action": {
+        "type": "command",
+        "command": "npx vitest run src/scene --passWithNoTests"
+      },
+      "timeout": 120,
+      "enabled": true
+    },
+    {
+      "name": "property-tests-materials",
+      "description": "When a file in src/materials/ is saved, run the materials tests, including P4 (blend weights sum to 1 at every height and slope). The GLSL blend mirrors blend.ts, so this guards the shader too.",
+      "trigger": "PostFileSave",
+      "matcher": "src[\\\\/]materials[\\\\/][^\\\\/]+\\.ts$",
+      "action": {
+        "type": "command",
+        "command": "npx vitest run src/materials --passWithNoTests"
+      },
+      "timeout": 120,
+      "enabled": true
+    }
+  ]
+}

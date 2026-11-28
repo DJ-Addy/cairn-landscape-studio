@@ -1,0 +1,267 @@
+import { deflateSync, strToU8 } from 'fflate';
+import fc from 'fast-check';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SCENE } from './defaults';
+import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
+import {
+  base64UrlToBytes,
+  bytesToBase64Url,
+  decodeScene,
+  encodeScene,
+  sceneFromLocation,
+  sceneToUrl,
+} from './serialize';
+import type { BrushStroke, Scene } from './types';
+import { normalizeScene } from './validate';
+
+/** Plain deflate, without the link dictionary. */
+const deflateText = (text: string): string => bytesToBase64Url(deflateSync(strToU8(text), { level: 9 }));
+
+/**
+ * A link made with the first release of the format. If this stops decoding, links people
+ * have already shared are broken: do not update the payload, fix the decoder.
+ */
+const GOLDEN_PAYLOAD =
+  'jZRRDoAgDEMvRAyMCfNw3N0yVEaAxI9-8NPQvW7b-FcQyjFxtfnStQX5VyEeK4Rnb5D3romgADEUMdD9CoDF0Ehjl-Ak3iUYCa1rqSs9Y6HTHwhowCQd5kuGZUWm34ElHL0Ahk4MM54gWSM8gKj-wiJiIFFGUUq5AQ';
+const GOLDEN_SCENE: Scene = {
+  v: 1,
+  terrain: {
+    seed: 918273645,
+    preset: 'canyon',
+    strokes: [
+      { mode: 'raise', radius: 14, strength: 0.4, points: [100, 100, 102, 101, 104, 103] },
+      { mode: 'smooth', radius: 8, strength: 0.3, points: [60, 180, 61, 182] },
+    ],
+  },
+  sky: { preset: 'dusk', sun: { azimuth: 250.5, elevation: 6.2 }, haze: 0.48 },
+  material: { id: 'sandstone' },
+  water: { enabled: false, level: 0.31 },
+  camera: { yaw: 187.3, pitch: 12.5, distance: 2.41, fov: 38 },
+};
+
+/** Raw deflated payloads: valid base64url and valid deflate, arbitrary content inside. */
+const arbDeflatedText = fc.oneof(fc.string(), fc.json(), fc.string({ unit: 'binary' })).map(deflateText);
+
+/** Strings that contain at least one character no encoder ever emits. */
+const arbGarbage = fc
+  .tuple(fc.string(), fc.constantFrom('!', '.', '~', '*', '$', '%', '#', '&', 'é', '\u0000', '\u{1F5FB}', ' '), fc.string())
+  .map(([a, b, c]) => a + b + c)
+  .filter((text) => /[^A-Za-z0-9_\-+/=]/.test(text.trim()));
+
+/** A sculpting session: many strokes, each a short random walk of dab centres. */
+function sculptedScene(strokeCount: number, dabsPerStroke: number, seed = 1): Scene {
+  let state = seed;
+  const rand = (): number => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+  const strokes: BrushStroke[] = [];
+  for (let i = 0; i < strokeCount; i++) {
+    let x = Math.floor(rand() * 256);
+    let y = Math.floor(rand() * 256);
+    const points: number[] = [];
+    for (let j = 0; j < dabsPerStroke; j++) {
+      x = Math.min(255, Math.max(0, x + Math.round((rand() - 0.5) * 8)));
+      y = Math.min(255, Math.max(0, y + Math.round((rand() - 0.5) * 8)));
+      points.push(x, y);
+    }
+    strokes.push({ mode: i % 3 === 0 ? 'lower' : 'raise', radius: 6 + (i % 20), strength: 0.35, points });
+  }
+  return normalizeScene({ ...DEFAULT_SCENE, terrain: { ...DEFAULT_SCENE.terrain, strokes } });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('share link encoding', () => {
+  it('P1: saving a scene to a link and loading it back gives the same scene', () => {
+    fc.assert(
+      fc.property(arbScene, (s) => {
+        expect(decodeScene(encodeScene(s))).toEqual(s);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('P1: the round-trip also holds for scenes normalized from wild input', () => {
+    fc.assert(
+      fc.property(arbRawScene, (raw) => {
+        const s = normalizeScene(raw);
+        expect(decodeScene(encodeScene(s))).toEqual(s);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('P1: sceneToUrl then sceneFromLocation reopens the same scene', () => {
+    fc.assert(
+      fc.property(arbScene, fc.constantFrom('https://cairn.example/', 'http://localhost:5173/app/?q=1', 'https://x.test/#old=1'), (s, base) => {
+        const url = sceneToUrl(s, base);
+        expect(url.startsWith(base.split('#')[0] + '#scene=')).toBe(true);
+        const hash = new URL(url).hash;
+        expect(sceneFromLocation({ hash })).toEqual(s);
+        expect(sceneFromLocation({ hash: `#view=2&${hash.slice(1)}&debug` })).toEqual(s);
+      }),
+      { numRuns: 200 },
+    );
+  });
+
+  it('encodes the default scene into a short link', () => {
+    const encoded = encodeScene(DEFAULT_SCENE);
+    console.info(`[scene] default scene payload: ${encoded.length} chars; full link adds the page URL + 7`);
+    expect(encoded).toMatch(/^[A-Za-z0-9_-]+$/);
+    expect(encoded.length).toBeLessThanOrEqual(64);
+  });
+
+  it('keeps an edited, lightly sculpted scene link short', () => {
+    const encoded = encodeScene(GOLDEN_SCENE);
+    console.info(`[scene] edited scene with 2 strokes: ${encoded.length} chars`);
+    expect(encoded.length).toBeLessThanOrEqual(200);
+  });
+
+  it('still opens links made with the frozen link format', () => {
+    expect(decodeScene(GOLDEN_PAYLOAD)).toEqual(GOLDEN_SCENE);
+  });
+
+  it('decodes payloads deflated without the dictionary', () => {
+    fc.assert(
+      fc.property(arbScene, (s) => {
+        expect(decodeScene(deflateText(JSON.stringify(s)))).toEqual(s);
+      }),
+      { numRuns: 100 },
+    );
+  });
+
+  it('keeps a heavily sculpted scene to a link that fits in any browser', () => {
+    const s = sculptedScene(150, 80); // 12 000 dabs
+    const encoded = encodeScene(s);
+    console.info(`[scene] 150 strokes x 80 dabs: ${encoded.length} chars`);
+    expect(decodeScene(encoded)).toEqual(s);
+    expect(encoded.length).toBeLessThan(200_000);
+  });
+
+  it('encodes the normalized scene, not the raw one', () => {
+    const raw = { ...DEFAULT_SCENE, sky: { ...DEFAULT_SCENE.sky, haze: DEFAULT_SCENE.sky.haze + 1e-8, junk: 1 } } as unknown as Scene;
+    expect(encodeScene(raw)).toBe(encodeScene(DEFAULT_SCENE));
+  });
+});
+
+describe('decodeScene on bad input', () => {
+  it('returns null for garbage strings', () => {
+    fc.assert(
+      fc.property(arbGarbage, (text) => {
+        expect(decodeScene(text)).toBeNull();
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('never throws on any string, and anything it returns is a valid scene', () => {
+    const anyString = fc.oneof(
+      fc.string(),
+      fc.string({ unit: 'binary' }),
+      fc.string({ unit: fc.constantFrom(...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'.split('')) }),
+      fc.uint8Array({ maxLength: 64 }).map(bytesToBase64Url),
+      arbDeflatedText,
+    );
+    fc.assert(
+      fc.property(anyString, (text) => {
+        const s = decodeScene(text);
+        if (s !== null) expect(sceneProblems(s)).toEqual([]);
+      }),
+      { numRuns: 2000 },
+    );
+  });
+
+  it('returns null for valid deflate that is not a JSON object', () => {
+    for (const text of ['', 'null', '42', '"scene"', 'true', '[1,2,3]', '[]', '{"sky":', 'not json', '\u0000\u0001']) {
+      expect(decodeScene(deflateText(text))).toBeNull();
+    }
+  });
+
+  it('returns null for empty, non-string and padded-wrong input', () => {
+    expect(decodeScene('')).toBeNull();
+    expect(decodeScene('   ')).toBeNull();
+    expect(decodeScene('A')).toBeNull(); // 6 bits cannot make a byte
+    expect(decodeScene('AAAA===')).toBeNull();
+    expect(decodeScene(undefined as unknown as string)).toBeNull();
+    expect(decodeScene(42 as unknown as string)).toBeNull();
+  });
+
+  it('normalizes a partial JSON object into a full scene', () => {
+    const s = decodeScene(deflateText('{"sky":{"preset":"storm","haze":0.81234}}'));
+    expect(s).not.toBeNull();
+    expect(s?.sky).toEqual({ preset: 'storm', sun: DEFAULT_SCENE.sky.sun, haze: 0.812 });
+    expect(s?.terrain).toEqual(DEFAULT_SCENE.terrain);
+  });
+
+  it('refuses a deflate bomb quickly instead of inflating it', () => {
+    const bomb = bytesToBase64Url(deflateSync(new Uint8Array(24 * 1024 * 1024).fill(32), { level: 9 }));
+    const started = performance.now();
+    expect(decodeScene(bomb)).toBeNull();
+    const ms = performance.now() - started;
+    console.info(`[scene] 24 MB deflate bomb (${bomb.length} chars) refused in ${ms.toFixed(0)} ms`);
+    expect(ms).toBeLessThan(2000);
+  });
+
+  it('tolerates standard base64 and surrounding whitespace', () => {
+    const encoded = encodeScene(DEFAULT_SCENE);
+    const standard = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4);
+    expect(decodeScene(standard)).toEqual(DEFAULT_SCENE);
+    expect(decodeScene(`  ${encoded}\n`)).toEqual(DEFAULT_SCENE);
+  });
+});
+
+describe('base64url', () => {
+  it('round-trips any bytes, without padding', () => {
+    fc.assert(
+      fc.property(fc.uint8Array({ maxLength: 300 }), (bytes) => {
+        const text = bytesToBase64Url(bytes);
+        expect(text).toMatch(/^[A-Za-z0-9_-]*$/);
+        expect(text).toBe(Buffer.from(bytes).toString('base64url'));
+        expect(base64UrlToBytes(text)).toEqual(bytes);
+      }),
+      { numRuns: 500 },
+    );
+  });
+});
+
+describe('links and locations', () => {
+  it('sceneToUrl replaces any hash in the base', () => {
+    const url = sceneToUrl(DEFAULT_SCENE, 'https://cairn.example/studio/?a=1#scene=old&x=2');
+    expect(url).toBe(`https://cairn.example/studio/?a=1#scene=${encodeScene(DEFAULT_SCENE)}`);
+  });
+
+  it('sceneToUrl does not throw without a location (Node) and gives a bare hash', () => {
+    vi.stubGlobal('location', undefined);
+    expect(sceneToUrl(DEFAULT_SCENE)).toBe(`#scene=${encodeScene(DEFAULT_SCENE)}`);
+  });
+
+  it('sceneToUrl and sceneFromLocation default to the page location', () => {
+    const s = normalizeScene({ ...DEFAULT_SCENE, material: { id: 'basalt' } });
+    vi.stubGlobal('location', { href: 'https://cairn.example/app/#scene=stale', hash: '#scene=stale' });
+    const url = sceneToUrl(s);
+    expect(url.startsWith('https://cairn.example/app/#scene=')).toBe(true);
+    expect(sceneFromLocation()).toBeNull(); // 'stale' is not a valid payload
+
+    vi.stubGlobal('location', { href: url, hash: new URL(url).hash });
+    expect(sceneFromLocation()).toEqual(s);
+  });
+
+  it('sceneFromLocation returns null when there is no scene in the hash', () => {
+    for (const hash of ['', '#', '#scene', '#scene=', '#other=1', '#scenery=abc', '#scene=!!!', '#scene=%E0%A4%A']) {
+      expect(sceneFromLocation({ hash })).toBeNull();
+    }
+    expect(sceneFromLocation(undefined)).toBeNull();
+    vi.stubGlobal('location', undefined);
+    expect(sceneFromLocation()).toBeNull();
+  });
+
+  it('sceneFromLocation reads a percent-encoded payload and hash-router prefixes', () => {
+    const encoded = encodeScene(DEFAULT_SCENE);
+    expect(sceneFromLocation({ hash: `#scene=${encodeURIComponent(encoded).replace(/-/g, '%2D')}` })).toEqual(DEFAULT_SCENE);
+    expect(sceneFromLocation({ hash: `#/scene=${encoded}` })).toEqual(DEFAULT_SCENE);
+    expect(sceneFromLocation({ hash: `scene=${encoded}` })).toEqual(DEFAULT_SCENE);
+  });
+});

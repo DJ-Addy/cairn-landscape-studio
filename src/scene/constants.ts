@@ -1,0 +1,42 @@
+/**
+ * Shared world dimensions and value ranges. The renderer, the terrain module, the UI
+ * and the scene validator all read from here, so the CPU and the GPU agree on space.
+ */
+
+/** Heightmap resolution (square). Index of texel (x, y) is y * HEIGHTMAP_SIZE + x. */
+export const HEIGHTMAP_SIZE = 256;
+
+/** The terrain covers world x and z in [-WORLD_HALF, WORLD_HALF]. */
+export const WORLD_HALF = 1;
+
+/** World-space y of a heightmap value of 1. Heights are in [0, 1], so world y is in [0, HEIGHT_SCALE]. */
+export const HEIGHT_SCALE = 0.42;
+
+/** The orbit camera looks at (0, CAMERA_TARGET_Y, 0). */
+export const CAMERA_TARGET_Y = 0.12;
+
+export const SUN_ELEVATION_MIN = -4;
+export const SUN_ELEVATION_MAX = 89;
+
+export const CAMERA_PITCH_MIN = 3;
+export const CAMERA_PITCH_MAX = 85;
+export const CAMERA_DISTANCE_MIN = 1.1;
+export const CAMERA_DISTANCE_MAX = 6;
+export const CAMERA_FOV_MIN = 25;
+export const CAMERA_FOV_MAX = 75;
+
+export const HAZE_MIN = 0;
+export const HAZE_MAX = 1;
+
+export const WATER_LEVEL_MIN = 0;
+export const WATER_LEVEL_MAX = 1;
+
+export const BRUSH_RADIUS_MIN = 2;
+export const BRUSH_RADIUS_MAX = 48;
+export const BRUSH_STRENGTH_MIN = 0.01;
+export const BRUSH_STRENGTH_MAX = 1;
+
+/** Final render defaults (PRD: 1280 x 720 in under 20 s). */
+export const FINAL_RENDER_WIDTH = 1280;
+export const FINAL_RENDER_HEIGHT = 720;
+export const FINAL_RENDER_SAMPLES = 32;

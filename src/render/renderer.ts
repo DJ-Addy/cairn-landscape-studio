@@ -1,0 +1,628 @@
+/**
+ * CairnRenderer: the WebGL2 heightfield ray marcher behind the live preview and the
+ * progressive final render. See docs/architecture.md for the contract.
+ */
+import {
+  FINAL_RENDER_HEIGHT,
+  FINAL_RENDER_SAMPLES,
+  FINAL_RENDER_WIDTH,
+  HEIGHT_SCALE,
+  HEIGHTMAP_SIZE,
+} from '../scene/constants';
+import type { BrushMode, DirtyRect, Scene } from '../scene/types';
+import { FinalJob, type JobHost, type RenderJob, type RenderProgress } from './finalJob';
+import { checkProgram, checkShader, createProgram, createShader, createTarget, deleteTarget, Program, toHalf, type Target } from './gl';
+import { NOISE_SIZE, noiseTexels } from './noise';
+import {
+  blocksFragmentSource,
+  compositeFragmentSource,
+  FINAL_QUALITY,
+  fullscreenVertexSource,
+  PREVIEW_QUALITY,
+  sceneFragmentSource,
+  type Quality,
+} from './shaders';
+import { applyBrushUniforms, applySceneUniforms, buildSceneUniforms, type BrushCursor, type SceneUniforms } from './uniforms';
+
+export type { RenderJob, RenderProgress, RenderResult } from './finalJob';
+export type { BrushCursor } from './uniforms';
+
+export interface FinalRenderOptions {
+  width?: number;
+  height?: number;
+  samples?: number;
+  onProgress?: (p: RenderProgress) => void;
+  /**
+   * Cairn extension: wall-clock budget for the whole job. Refinement samples that would not
+   * fit are dropped. Defaults to 18 s (the PRD allows 20 s for 1280 x 720).
+   */
+  timeBudgetMs?: number;
+}
+
+export type RendererMode = 'preview' | 'rendering' | 'result';
+
+/** Default fraction of device pixels the preview renders at. */
+export const DEFAULT_PREVIEW_SCALE = 0.75;
+/** Cap on preview pixels so high-DPI screens keep their frame rate. */
+const MAX_PREVIEW_PIXELS = 1_150_000;
+const DEFAULT_TIME_BUDGET_MS = 18_000;
+/** Backdrop behind a letterboxed render (display-referred sRGB). */
+const BACKDROP: [number, number, number] = [0.063, 0.066, 0.075];
+
+const CONTEXT_ATTRIBUTES: WebGLContextAttributes = {
+  alpha: false,
+  antialias: false,
+  depth: false,
+  stencil: false,
+  premultipliedAlpha: false,
+  preserveDrawingBuffer: false,
+  powerPreference: 'high-performance',
+};
+
+interface ParallelCompileExt {
+  COMPLETION_STATUS_KHR: GLenum;
+}
+
+interface TimerQueryExt {
+  TIME_ELAPSED_EXT: GLenum;
+  GPU_DISJOINT_EXT: GLenum;
+}
+
+interface PendingProgram {
+  vs: WebGLShader;
+  fs: WebGLShader;
+  program: WebGLProgram;
+}
+
+interface Gpu {
+  vao: WebGLVertexArrayObject;
+  fullscreenVs: WebGLShader;
+  preview: Program;
+  composite: Program;
+  blocks: Program;
+  final: Program | null;
+  finalPending: PendingProgram | null;
+  heightTex: WebGLTexture;
+  noiseTex: WebGLTexture;
+  heightFormat: 'r32f' | 'r16f';
+  accumFormat: GLenum;
+  parallel: ParallelCompileExt | null;
+  timer: TimerQueryExt | null;
+  previewTarget: Target | null;
+}
+
+export class CairnRenderer {
+  /** True when this browser can create a WebGL2 context. */
+  static isSupported(): boolean {
+    try {
+      const canvas = document.createElement('canvas');
+      const gl = canvas.getContext('webgl2');
+      if (!gl) return false;
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly gl: WebGL2RenderingContext;
+  private gpu: Gpu | null = null;
+  private _mode: RendererMode = 'preview';
+  private scene: Scene | null = null;
+  private uniforms: SceneUniforms | null = null;
+  private uniformsVersion = 0;
+  private previewUniformsVersion = -1;
+  private heights: Float32Array | null = null;
+  private maxHeight = HEIGHT_SCALE;
+  private halfStaging: Uint16Array | null = null;
+  private brush: BrushCursor | null = null;
+  private previewScale = DEFAULT_PREVIEW_SCALE;
+  private job: FinalJob | null = null;
+  private previewMs = 0;
+  private lastPreviewAt = 0;
+  private timerQuery: WebGLQuery | null = null;
+  private framesDrawn = 0;
+  private disposed = false;
+
+  get mode(): RendererMode {
+    return this._mode;
+  }
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const gl = canvas.getContext('webgl2', CONTEXT_ATTRIBUTES);
+    if (!gl) {
+      throw new Error(
+        'Cairn needs WebGL2, which this browser or device does not offer. Try a current version of Chrome, Edge, Firefox or Safari, and check that hardware acceleration is on.',
+      );
+    }
+    this.gl = gl;
+    canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
+    this.gpu = this.createGpu();
+    this.resize();
+  }
+
+  // ------------------------------------------------------------------ inputs
+
+  setHeightmap(h: Float32Array): void {
+    this.heights = h;
+    this.maxHeight = heightBound(h);
+    const gpu = this.gpu;
+    if (!gpu || this.gl.isContextLost()) return;
+    this.uploadHeights(gpu.heightTex, gpu.heightFormat, h, { x0: 0, y0: 0, x1: HEIGHTMAP_SIZE, y1: HEIGHTMAP_SIZE });
+  }
+
+  updateHeightmap(h: Float32Array, rect: DirtyRect): void {
+    this.heights = h;
+    this.maxHeight = heightBound(h);
+    const gpu = this.gpu;
+    if (!gpu || this.gl.isContextLost()) return;
+    const r = {
+      x0: Math.max(0, Math.floor(rect.x0)),
+      y0: Math.max(0, Math.floor(rect.y0)),
+      x1: Math.min(HEIGHTMAP_SIZE, Math.ceil(rect.x1)),
+      y1: Math.min(HEIGHTMAP_SIZE, Math.ceil(rect.y1)),
+    };
+    if (r.x1 <= r.x0 || r.y1 <= r.y0) return;
+    this.uploadHeights(gpu.heightTex, gpu.heightFormat, h, r);
+  }
+
+  setScene(scene: Scene): void {
+    if (scene === this.scene) return;
+    this.scene = scene;
+    this.uniforms = buildSceneUniforms(scene);
+    this.uniformsVersion++;
+  }
+
+  setBrushCursor(c: { u: number; v: number; radius: number; mode: BrushMode } | null): void {
+    this.brush = c ? { u: c.u, v: c.v, radius: c.radius, mode: c.mode } : null;
+  }
+
+  setPreviewScale(scale: number): void {
+    const s = Number.isFinite(scale) ? scale : DEFAULT_PREVIEW_SCALE;
+    this.previewScale = Math.min(Math.max(s, 0.25), 1);
+  }
+
+  /** Matches the canvas backing store to its CSS size × devicePixelRatio. */
+  resize(): void {
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const w = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
+    if (this._mode !== 'preview' && this.job) this.present(this.job);
+  }
+
+  getStats(): { previewMs: number } {
+    return { previewMs: this.previewMs };
+  }
+
+  // ------------------------------------------------------------------ preview
+
+  /**
+   * Draws one preview frame. `opts.scale` overrides the preview scale for this frame only (the
+   * app draws a full-resolution still once the view stops moving). Such frames are not timed,
+   * so getStats() keeps reporting the cost of the interactive frames.
+   */
+  renderPreview(opts?: { scale?: number }): void {
+    const gpu = this.gpu;
+    const gl = this.gl;
+    if (this._mode !== 'preview' || !gpu || this.disposed || gl.isContextLost()) return;
+    const override = opts?.scale !== undefined && Number.isFinite(opts.scale);
+    if (!override) this.collectTiming(gpu);
+
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    if (!this.uniforms) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, cw, ch);
+      gl.clearColor(BACKDROP[0], BACKDROP[1], BACKDROP[2], 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      return;
+    }
+
+    let scale = override ? Math.min(Math.max(opts!.scale!, 0.25), 1) : this.previewScale;
+    const pixels = cw * ch * scale * scale;
+    if (pixels > MAX_PREVIEW_PIXELS) scale *= Math.sqrt(MAX_PREVIEW_PIXELS / pixels);
+    const pw = Math.max(1, Math.round(cw * scale));
+    const ph = Math.max(1, Math.round(ch * scale));
+    let target = gpu.previewTarget;
+    if (!target || target.width !== pw || target.height !== ph) {
+      deleteTarget(gl, target);
+      target = gpu.previewTarget = createTarget(gl, pw, ph, gl.RGBA8, gl.LINEAR);
+    }
+
+    const p = gpu.preview;
+    p.use();
+    if (this.previewUniformsVersion !== this.uniformsVersion) {
+      applySceneUniforms(p, this.uniforms);
+      this.previewUniformsVersion = this.uniformsVersion;
+    }
+    applyBrushUniforms(p, this.brush);
+    gl.uniform1f(p.loc('uMaxHeight'), this.maxHeight);
+    gl.uniform2f(p.loc('uImageSize'), pw, ph);
+    gl.uniform1f(p.loc('uPixelScale'), 1);
+    gl.uniform2f(p.loc('uJitter'), 0.5, 0.5);
+    gl.uniform1f(p.loc('uSeed'), 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.heightTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.noiseTex);
+    gl.bindVertexArray(gpu.vao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, pw, ph);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+
+    const timing = gpu.timer && !this.timerQuery && !override ? gl.createQuery() : null;
+    if (timing && gpu.timer) gl.beginQuery(gpu.timer.TIME_ELAPSED_EXT, timing);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (timing && gpu.timer) {
+      gl.endQuery(gpu.timer.TIME_ELAPSED_EXT);
+      this.timerQuery = timing;
+    }
+
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, target.fbo);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+    gl.blitFramebuffer(0, 0, pw, ph, 0, 0, cw, ch, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+    this.framesDrawn++;
+    // Compile the final-quality program in the background once the first frame is up.
+    if (this.framesDrawn === 1 && gpu.parallel && !gpu.final && !gpu.finalPending) {
+      gpu.finalPending = this.startFinalCompile();
+    }
+  }
+
+  // ------------------------------------------------------------------ final render
+
+  startFinalRender(opts: FinalRenderOptions = {}): RenderJob {
+    if (this.job) this.endJob(false);
+    const gpu = this.gpu;
+    const gl = this.gl;
+    const maxSize = gpu ? (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) : 4096;
+    const size = (v: number | undefined, fallback: number) =>
+      Math.min(Math.max(Math.round(Number.isFinite(v) ? (v as number) : fallback), 16), Math.min(maxSize, 8192));
+    const width = size(opts.width, FINAL_RENDER_WIDTH);
+    const height = size(opts.height, FINAL_RENDER_HEIGHT);
+    const samples = Math.min(Math.max(Math.round(opts.samples ?? FINAL_RENDER_SAMPLES), 1), 256);
+    const timeBudgetMs = Math.max(1000, opts.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS);
+
+    if (!gpu || !this.uniforms || !this.heights || this.disposed || gl.isContextLost()) {
+      opts.onProgress?.({ stage: 'cancelled', progress: 0, samples: 0, targetSamples: samples, elapsedMs: 0 });
+      return { done: Promise.resolve(null), cancel: () => {} };
+    }
+
+    let job: FinalJob;
+    try {
+      if (!gpu.final && !gpu.finalPending) gpu.finalPending = this.startFinalCompile();
+      job = new FinalJob(this.jobHost(gpu), new Float32Array(this.heights), this.uniforms, this.maxHeight, {
+        width,
+        height,
+        samples,
+        timeBudgetMs,
+        onProgress: opts.onProgress,
+      });
+    } catch (err) {
+      console.error('[cairn] could not start the final render', err);
+      opts.onProgress?.({ stage: 'cancelled', progress: 0, samples: 0, targetSamples: samples, elapsedMs: 0 });
+      return { done: Promise.resolve(null), cancel: () => {} };
+    }
+    this._mode = 'rendering';
+    this.job = job;
+    this.present(job);
+    return { done: job.done, cancel: () => this.cancelJob(job) };
+  }
+
+  /** Leaves the render view (cancelling a running render) and redraws the preview. */
+  showPreview(): void {
+    if (this.job) this.endJob(false);
+    this._mode = 'preview';
+    this.renderPreview();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.job) this.endJob(this.gl.isContextLost());
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored, false);
+    if (this.gpu && !this.gl.isContextLost()) this.deleteGpu(this.gpu);
+    this.gpu = null;
+    this._mode = 'preview';
+  }
+
+  // ------------------------------------------------------------------ internals
+
+  private cancelJob(job: FinalJob): void {
+    if (this.job !== job) {
+      job.abort();
+      return;
+    }
+    this.showPreview();
+  }
+
+  private endJob(contextLost: boolean): void {
+    const job = this.job;
+    this.job = null;
+    if (job) job.dispose(contextLost);
+  }
+
+  private jobHost(gpu: Gpu): JobHost {
+    const gl = this.gl;
+    return {
+      gl,
+      finalProgram: () => this.finalProgram(gpu),
+      blocksProgram: gpu.blocks,
+      compositeProgram: gpu.composite,
+      vao: gpu.vao,
+      noiseTex: gpu.noiseTex,
+      accumFormat: gpu.accumFormat,
+      createHeightTexture: (h) => {
+        const tex = this.createHeightTexture(gpu.heightFormat);
+        this.uploadHeights(tex, gpu.heightFormat, h, { x0: 0, y0: 0, x1: HEIGHTMAP_SIZE, y1: HEIGHTMAP_SIZE });
+        return tex;
+      },
+      present: (job) => this.present(job),
+      finished: (job, result) => {
+        if (this.job !== job) return;
+        if (result) {
+          this._mode = 'result';
+          this.present(job);
+        } else {
+          // Cancelled or lost: back to the live preview.
+          this.job = null;
+          job.dispose(gl.isContextLost());
+          this._mode = 'preview';
+          this.renderPreview();
+        }
+      },
+    };
+  }
+
+  /** The final program once linked; null while a parallel compile is still running. */
+  private finalProgram(gpu: Gpu): Program | null {
+    if (gpu.final) return gpu.final;
+    const gl = this.gl;
+    const pending = gpu.finalPending ?? (gpu.finalPending = this.startFinalCompile());
+    if (gpu.parallel && !gl.getProgramParameter(pending.program, gpu.parallel.COMPLETION_STATUS_KHR)) return null;
+    checkShader(gl, pending.fs, sceneFragmentSource(FINAL_QUALITY), 'final scene');
+    checkProgram(gl, pending.program, 'final scene');
+    gl.deleteShader(pending.fs);
+    gpu.final = this.setupSceneProgram(new Program(gl, pending.program), FINAL_QUALITY);
+    gpu.finalPending = null;
+    return gpu.final;
+  }
+
+  private startFinalCompile(): PendingProgram {
+    const gl = this.gl;
+    const gpu = this.gpu!;
+    const fs = createShader(gl, gl.FRAGMENT_SHADER, sceneFragmentSource(FINAL_QUALITY), 'final scene', false);
+    const program = createProgram(gl, gpu.fullscreenVs, fs, 'final scene', false);
+    return { vs: gpu.fullscreenVs, fs, program };
+  }
+
+  private setupSceneProgram(p: Program, q: Quality): Program {
+    const gl = this.gl;
+    p.use();
+    gl.uniform1i(p.loc('uHeight'), 0);
+    gl.uniform1i(p.loc('uNoise'), 1);
+    gl.uniform4i(p.loc('uSteps'), q.maxSteps, q.shadowSteps, q.reflSteps, q.waterShadowSteps);
+    gl.uniform4i(p.loc('uOctaves'), q.cloudOctaves, q.bumpOctaves, 3, 4);
+    gl.uniform2i(p.loc('uTaps'), q.aoTaps, q.refineSteps);
+    gl.uniform1i(p.loc('uSlots'), 2);
+    return p;
+  }
+
+  /** Draws a job's image letterboxed on the canvas, with the scan line while passes run. */
+  private present(job: FinalJob): void {
+    const gpu = this.gpu;
+    const gl = this.gl;
+    if (!gpu || !job.accum || gl.isContextLost()) return;
+    const cw = this.canvas.width;
+    const ch = this.canvas.height;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, cw, ch);
+    gl.clearColor(BACKDROP[0], BACKDROP[1], BACKDROP[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    const margin = Math.round(Math.min(cw, ch) * 0.03);
+    const availW = Math.max(1, cw - 2 * margin);
+    const availH = Math.max(1, ch - 2 * margin);
+    const s = Math.min(availW / job.width, availH / job.height);
+    const vw = Math.max(1, Math.round(job.width * s));
+    const vh = Math.max(1, Math.round(job.height * s));
+    const vx = Math.round((cw - vw) / 2);
+    const vy = Math.round((ch - vh) / 2);
+    gl.viewport(vx, vy, vw, vh);
+
+    const p = gpu.composite;
+    p.use();
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, job.accum.tex);
+    gl.uniform1i(p.loc('uImage'), 3);
+    gl.uniform3f(p.loc('uBackdrop'), BACKDROP[0], BACKDROP[1], BACKDROP[2]);
+    gl.uniform1f(p.loc('uSweep'), job.sweep >= 0 ? 1 - job.sweep : -1);
+    gl.uniform1f(p.loc('uSweepGlow'), job.sweep >= 0 ? 1 : 0);
+    gl.uniform2f(p.loc('uViewSize'), vw, vh);
+    gl.uniform1f(p.loc('uOpaque'), 0);
+    gl.bindVertexArray(gpu.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  private collectTiming(gpu: Gpu): void {
+    const gl = this.gl;
+    const now = performance.now();
+    if (gpu.timer && this.timerQuery) {
+      if (gl.getQueryParameter(this.timerQuery, gl.QUERY_RESULT_AVAILABLE)) {
+        const disjoint = gl.getParameter(gpu.timer.GPU_DISJOINT_EXT) as boolean;
+        const ns = gl.getQueryParameter(this.timerQuery, gl.QUERY_RESULT) as number;
+        if (!disjoint) this.previewMs = this.previewMs ? this.previewMs * 0.8 + (ns / 1e6) * 0.2 : ns / 1e6;
+        gl.deleteQuery(this.timerQuery);
+        this.timerQuery = null;
+      }
+    } else if (!gpu.timer && this.lastPreviewAt && now - this.lastPreviewAt < 250) {
+      // No GPU timer: the interval between back-to-back preview frames is the next best thing.
+      const dt = now - this.lastPreviewAt;
+      this.previewMs = this.previewMs ? this.previewMs * 0.8 + dt * 0.2 : dt;
+    }
+    this.lastPreviewAt = now;
+  }
+
+  private createGpu(): Gpu {
+    const gl = this.gl;
+    const floatLinear = !!gl.getExtension('OES_texture_float_linear');
+    const colorFloat = !!gl.getExtension('EXT_color_buffer_float');
+    const parallel = gl.getExtension('KHR_parallel_shader_compile') as ParallelCompileExt | null;
+    const timer = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerQueryExt | null;
+
+    const vao = gl.createVertexArray();
+    if (!vao) throw new Error('Could not create a vertex array (is the WebGL context lost?)');
+    const fullscreenVs = createShader(gl, gl.VERTEX_SHADER, fullscreenVertexSource(), 'fullscreen vertex');
+    const build = (src: ReturnType<typeof sceneFragmentSource>, label: string) => {
+      const fs = createShader(gl, gl.FRAGMENT_SHADER, src, label);
+      const prog = createProgram(gl, fullscreenVs, fs, label);
+      gl.deleteShader(fs);
+      return new Program(gl, prog);
+    };
+    const preview = this.setupSceneProgram(build(sceneFragmentSource(PREVIEW_QUALITY), 'preview scene'), PREVIEW_QUALITY);
+    const composite = build(compositeFragmentSource(), 'composite');
+    const blocks = build(blocksFragmentSource(), 'blocks');
+    blocks.use();
+    gl.uniform1i(blocks.loc('uLow'), 2);
+
+    const noiseTex = gl.createTexture();
+    if (!noiseTex) throw new Error('Could not create the noise texture');
+    gl.bindTexture(gl.TEXTURE_2D, noiseTex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, NOISE_SIZE, NOISE_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, noiseTexels());
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+
+    const heightFormat = floatLinear ? 'r32f' : 'r16f';
+    const heightTex = this.createHeightTexture(heightFormat);
+    if (this.heights) {
+      this.uploadHeights(heightTex, heightFormat, this.heights, { x0: 0, y0: 0, x1: HEIGHTMAP_SIZE, y1: HEIGHTMAP_SIZE });
+    }
+
+    return {
+      vao,
+      fullscreenVs,
+      preview,
+      composite,
+      blocks,
+      final: null,
+      finalPending: null,
+      heightTex,
+      noiseTex,
+      heightFormat,
+      accumFormat: colorFloat ? gl.RGBA16F : gl.RGBA8,
+      parallel,
+      timer,
+      previewTarget: null,
+    };
+  }
+
+  private deleteGpu(gpu: Gpu): void {
+    const gl = this.gl;
+    gpu.preview.dispose();
+    gpu.composite.dispose();
+    gpu.blocks.dispose();
+    gpu.final?.dispose();
+    if (gpu.finalPending) {
+      gl.deleteProgram(gpu.finalPending.program);
+      gl.deleteShader(gpu.finalPending.fs);
+    }
+    gl.deleteShader(gpu.fullscreenVs);
+    gl.deleteTexture(gpu.heightTex);
+    gl.deleteTexture(gpu.noiseTex);
+    gl.deleteVertexArray(gpu.vao);
+    deleteTarget(gl, gpu.previewTarget);
+    if (this.timerQuery) gl.deleteQuery(this.timerQuery);
+    this.timerQuery = null;
+  }
+
+  private createHeightTexture(format: 'r32f' | 'r16f'): WebGLTexture {
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    if (!tex) throw new Error('Could not create the heightmap texture');
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format === 'r32f' ? gl.R32F : gl.R16F, HEIGHTMAP_SIZE, HEIGHTMAP_SIZE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return tex;
+  }
+
+  private uploadHeights(tex: WebGLTexture, format: 'r32f' | 'r16f', h: Float32Array, r: DirtyRect): void {
+    const gl = this.gl;
+    const N = HEIGHTMAP_SIZE;
+    if (h.length < N * N) throw new Error(`Heightmap must have ${N * N} values, got ${h.length}`);
+    const w = r.x1 - r.x0;
+    const rows = r.y1 - r.y0;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    if (format === 'r32f') {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, N);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, r.x0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, r.y0);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, r.x0, r.y0, w, rows, gl.RED, gl.FLOAT, h);
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+      return;
+    }
+    const staging = this.halfStaging ?? (this.halfStaging = new Uint16Array(N * N));
+    let k = 0;
+    for (let y = r.y0; y < r.y1; y++) {
+      const row = y * N;
+      for (let x = r.x0; x < r.x1; x++) staging[k++] = toHalf(h[row + x]);
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, r.x0, r.y0, w, rows, gl.RED, gl.HALF_FLOAT, staging, 0);
+  }
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    if (this.job) {
+      const job = this.job;
+      this.job = null;
+      job.dispose(true);
+    }
+    this.gpu = null;
+    this.timerQuery = null;
+    this._mode = 'preview';
+  };
+
+  private onContextRestored = (): void => {
+    if (this.disposed) return;
+    try {
+      this.gpu = this.createGpu();
+      this.previewUniformsVersion = -1;
+      this.framesDrawn = 0;
+      this.renderPreview();
+    } catch (err) {
+      console.error('[cairn] could not restore the WebGL context', err);
+      this.gpu = null;
+    }
+  };
+}
+
+/** World-space top of the terrain box: the highest texel plus a hair. */
+function heightBound(h: Float32Array): number {
+  let max = 0;
+  for (let i = 0; i < h.length; i++) {
+    const v = h[i];
+    if (v > max) max = v;
+  }
+  return Math.min(max, 1) * HEIGHT_SCALE + 0.002;
+}

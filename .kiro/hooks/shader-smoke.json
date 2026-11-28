@@ -1,0 +1,16 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "shader-smoke",
+      "description": "When a shader under src/render/shaders/ (or the assembler src/render/shaders.ts) is saved, compile it in headless Chrome on the real GPU, run the render smoke test and report shader errors from the console. An agent action, because the smoke test prints its findings as JSON that needs reading, mapping back to shader lines and acting on.",
+      "trigger": "PostFileSave",
+      "matcher": "src[\\\\/]render[\\\\/]shaders([\\\\/]|\\.ts$)",
+      "action": {
+        "type": "agent",
+        "prompt": "The shader {{filePath}} was just saved. Run this from the project root:\n\nnpm run smoke -- --page render-test.html --out shots/hook-smoke.png\n\nIt starts Vite, compiles every shader in headless Chrome on this machine's GPU, waits for window.__cairn.ready and prints a JSON summary (ok, consoleErrors, pageErrors, cairn, webgl, elapsedMs). Then report in at most 10 lines:\n1. ok (true or false) and elapsedMs.\n2. Every entry in consoleErrors and pageErrors. Shader compile and link errors carry the GLSL info log with 0:<line> numbers: map each one back to the line in {{filePath}} (or the shader source it is assembled into) and quote that line.\n3. Open shots/hook-smoke.png and say in one sentence whether it shows lit terrain under a sky, not a black or flat frame.\nIf ok is false, fix the error before any other change, following .kiro/steering/shaders.md, and run the smoke test again. If the same error survives two attempts, stop and report it instead of trying again."
+      },
+      "enabled": true
+    }
+  ]
+}

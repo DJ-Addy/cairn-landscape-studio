@@ -1,0 +1,41 @@
+{
+  "version": "v1",
+  "hooks": [
+    {
+      "name": "spec-readme-on-save",
+      "description": "When a spec's requirements.md is saved, regenerate the README feature list from .kiro/specs/*/requirements.md.",
+      "trigger": "PostFileSave",
+      "matcher": "\\.kiro[\\\\/]specs[\\\\/].+[\\\\/]requirements\\.md$",
+      "action": {
+        "type": "command",
+        "command": "node scripts/readme-features.mjs"
+      },
+      "timeout": 30,
+      "enabled": true
+    },
+    {
+      "name": "spec-readme-on-create",
+      "description": "When a new spec's requirements.md is created, add it to the README feature list.",
+      "trigger": "PostFileCreate",
+      "matcher": "\\.kiro[\\\\/]specs[\\\\/].+[\\\\/]requirements\\.md$",
+      "action": {
+        "type": "command",
+        "command": "node scripts/readme-features.mjs"
+      },
+      "timeout": 30,
+      "enabled": true
+    },
+    {
+      "name": "spec-readme-on-delete",
+      "description": "When a spec's requirements.md is deleted, drop it from the README feature list.",
+      "trigger": "PostFileDelete",
+      "matcher": "\\.kiro[\\\\/]specs[\\\\/].+[\\\\/]requirements\\.md$",
+      "action": {
+        "type": "command",
+        "command": "node scripts/readme-features.mjs"
+      },
+      "timeout": 30,
+      "enabled": true
+    }
+  ]
+}
