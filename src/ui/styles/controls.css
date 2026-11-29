@@ -613,6 +613,107 @@
   font-size: 9px;
 }
 
+/* ---------- Paged slabs: a two-way selector switch in the head ----------
+   A slab with more controls than its rack has room for (PagedSlab in controls.tsx) shows one
+   page at a time. The switch is a recessed track with engraved positions; the selected one is
+   a raised key with a lit indicator, like the source selector on an old studio console. */
+
+.pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  margin-right: -6px;
+  padding: 2px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, var(--well-top), var(--well-bot));
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.85),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.pager__tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+  padding: 0 7px 0 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: 600 9px/1 var(--font-ui);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.8);
+  cursor: pointer;
+}
+
+.pager__tab:hover:not(.is-active) {
+  color: var(--ink);
+}
+
+.pager__tab:active:not(.is-active) {
+  transform: translateY(1px);
+}
+
+.pager__tab.is-active {
+  color: var(--amber-hi);
+  background: linear-gradient(180deg, #4b4d53, #2c2e32);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 0 0 1px rgba(0, 0, 0, 0.7),
+    0 1px 0 #101113;
+  text-shadow: 0 0 6px rgba(255, 178, 82, 0.5);
+  cursor: default;
+}
+
+.pager__tab:focus-visible {
+  outline-offset: 1px;
+}
+
+.pager__led {
+  flex: none;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #3b3934;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.7);
+}
+
+.pager__tab.is-active .pager__led {
+  background: var(--bead-amber);
+  box-shadow: 0 0 5px var(--amber-glow);
+}
+
+/* Every page sits in the same grid cell, so the slot is as tall as the tallest page whichever
+   is showing: flipping the switch never moves the panels below. */
+.pages {
+  display: grid;
+}
+
+.page {
+  grid-area: 1 / 1;
+  align-self: center;
+  min-width: 0;
+}
+
+.page:not(.is-active) {
+  visibility: hidden;
+}
+
+/* The stacked editor scrolls, so there every page shows, one after another, and the switch is
+   left out (PagedSlab with STACKED_QUERY). */
+.pages--all > .page {
+  grid-area: auto;
+  visibility: visible;
+}
+
+.page > .slider:first-child,
+.page > div > .slider:first-child {
+  margin-top: 0;
+}
+
 /* ---------- Preset tiles ---------- */
 
 .tiles {

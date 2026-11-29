@@ -104,6 +104,18 @@
     gap: 10px;
   }
 
+  /* A paged slab's title shares its head with the page switch: in a 244 px rack "Sky & light"
+     and Sun | Air need the slab icon's room to stay on one line (the lit bead still marks the
+     slab), so the icon steps aside and the title never wraps under the switch. The stacked
+     editor has no switch, so its paged slabs keep their icon. */
+  .slab--paged:not(.slab--stacked) .slab__icon {
+    display: none;
+  }
+
+  .slab--paged .engraved--title {
+    white-space: nowrap;
+  }
+
   /* Five material names across a 244 px rack */
   .sphere-btn__label {
     font-size: 9.5px;
@@ -724,6 +736,11 @@
   margin-bottom: 12px;
 }
 
+/* The Air page shares the dome's slot: the same gap down to the preset tiles. */
+.air {
+  margin-bottom: 12px;
+}
+
 .dome {
   position: relative;
   width: 200px;
@@ -1293,6 +1310,10 @@
     margin-bottom: 8px;
   }
 
+  .air {
+    margin-bottom: 8px;
+  }
+
   .render-btn {
     height: 54px;
     margin: 4px 0 2px;
@@ -1503,6 +1524,10 @@
     margin-bottom: 6px;
   }
 
+  .air {
+    margin-bottom: 6px;
+  }
+
   .dome {
     width: clamp(124px, 24vh, 164px);
     height: clamp(124px, 24vh, 164px);
@@ -1654,7 +1679,8 @@
     height: 236px;
   }
 
-  .dome-wrap {
+  .dome-wrap,
+  .air {
     margin-bottom: 16px;
   }
 
@@ -1738,6 +1764,10 @@
     overflow: visible;
     clip-path: none;
   }
+
+  /* The panels scroll here, so a paged slab shows all its pages, one after another, without
+     its switch (PagedSlab reads the same query, STACKED_QUERY in useMediaQuery.ts, and
+     renders .pages--all). */
 
   /* Render leads its column, right under the screen it fills */
   .studio:not(.studio--narrow) .rack--right > .slab--render {

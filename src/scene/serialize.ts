@@ -1,6 +1,7 @@
 /**
  * Share links. A scene travels in the URL hash as #scene=<payload>, where payload is
- * base64url(deflate(UTF-8(JSON(normalizeScene(scene))), LINK_DICTIONARY)). The hash never
+ * base64url(deflate(UTF-8(JSON(normalizeScene(scene))), LINK_DICTIONARY)), with newer blocks
+ * left out of the JSON while they hold their defaults (linkJson). The hash never
  * reaches a server, so links work on any static host and stay private to whoever holds them.
  *
  * Reading is forgiving where it is safe: punctuation and whitespace that chat apps and prose
@@ -9,7 +10,7 @@
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
 import type { Scene } from './types';
-import { normalizeScene } from './validate';
+import { isDefaultAtmosphere, normalizeScene } from './validate';
 
 /** Name of the hash parameter that carries the scene. */
 export const SCENE_HASH_PARAM = 'scene';
@@ -100,10 +101,24 @@ export function base64UrlToBytes(text: string): Uint8Array | null {
   return out;
 }
 
+/**
+ * The JSON a link carries: the normalized scene with every newer block left out while it holds
+ * its default, so a scene that does not use a newer feature keeps exactly the link it had
+ * before that feature existed (and the frozen dictionary keeps it short). normalizeScene fills
+ * the blocks back in on decode, so the round trip is still exact (P1). Later blocks (objects,
+ * terrain shape) follow the same rule here.
+ */
+function linkJson(scene: Scene): string {
+  const s = normalizeScene(scene);
+  if (!isDefaultAtmosphere(s.sky.atmosphere)) return JSON.stringify(s);
+  // Key order is kept (preset, sun, haze), so the bytes match the pre-atmosphere format.
+  const { atmosphere: _default, ...sky } = s.sky;
+  return JSON.stringify({ ...s, sky });
+}
+
 /** Encodes a scene (normalized first) as a compact URL-safe string. */
 export function encodeScene(scene: Scene): string {
-  const json = JSON.stringify(normalizeScene(scene));
-  return bytesToBase64Url(deflateSync(strToU8(json), { level: 9, dictionary: LINK_DICTIONARY }));
+  return bytesToBase64Url(deflateSync(strToU8(linkJson(scene)), { level: 9, dictionary: LINK_DICTIONARY }));
 }
 
 /** Characters a payload can contain: base64url, standard base64 and its padding. */

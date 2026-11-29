@@ -69,6 +69,9 @@ Status on Nov 28 (checked against the code): the seven must-haves ship and pass 
 test. Of the stretch goals, only part of the cloud layer exists: each sky preset draws its own
 procedural cloud deck (coverage, softness and colour set by the preset), with no coverage or
 height controls in the interface. There is no sample gallery and there are no primitive objects.
+Nov 29: the cloud layer is done (atmosphere spec): the Sky & light panel's Air page has Clouds
+and Cloud height sliders over each preset's deck, plus ground fog (Fog, Fog height), and each
+sky preset suggests its own clouds and fog.
 
 Feature freeze is Dec 1, end of day: no new features after it, whatever state the stretch list
 is in. Cut lines: if the final render is not working by Nov 29, ship the preview shader at a

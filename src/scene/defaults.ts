@@ -8,7 +8,7 @@
  * already be normalized (in range, on the quantization grid; see validate.ts), which
  * validate.test.ts checks.
  */
-import { SCENE_VERSION, type Scene } from './types';
+import { SCENE_VERSION, type AtmosphereState, type Scene } from './types';
 
 function deepFreeze<T>(value: T): T {
   if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
@@ -19,13 +19,23 @@ function deepFreeze<T>(value: T): T {
 }
 
 /**
+ * Neutral atmosphere: each sky preset's own cloud deck at its own height, and no ground fog.
+ * At these values every scene renders exactly as it did before the atmosphere controls, and a
+ * share link leaves the block out (atmosphere spec R5.5). On the 0.001 grid, like haze.
+ */
+export const DEFAULT_ATMOSPHERE: AtmosphereState = deepFreeze({
+  clouds: { coverage: 0.5, altitude: 0.5 },
+  fog: { density: 0, height: 0.3 },
+});
+
+/**
  * Frozen so that an accidental in-place mutation (forbidden for every Scene, see types.ts)
  * fails loudly instead of silently changing the defaults for the whole session.
  */
 export const DEFAULT_SCENE: Scene = deepFreeze({
   v: SCENE_VERSION,
   terrain: { seed: 1234, preset: 'peaks', strokes: [] },
-  sky: { preset: 'clear', sun: { azimuth: 170, elevation: 12 }, haze: 0.2 },
+  sky: { preset: 'clear', sun: { azimuth: 170, elevation: 12 }, haze: 0.2, atmosphere: DEFAULT_ATMOSPHERE },
   material: { id: 'alpine' },
   water: { enabled: true, level: 0.2 },
   camera: { yaw: 120, pitch: 7, distance: 2.2, fov: 42 },

@@ -1,7 +1,8 @@
+import { timingLimit } from '../testTiming';
 import { deflateSync, strToU8 } from 'fflate';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
 import {
   base64UrlToBytes,
@@ -12,7 +13,7 @@ import {
   sceneFromLocation,
   sceneToUrl,
 } from './serialize';
-import type { BrushStroke, Scene } from './types';
+import type { AtmosphereState, BrushStroke, Scene } from './types';
 import { normalizeScene } from './validate';
 
 /** Plain deflate, without the link dictionary. */
@@ -34,11 +35,29 @@ const GOLDEN_SCENE: Scene = {
       { mode: 'smooth', radius: 8, strength: 0.3, points: [60, 180, 61, 182] },
     ],
   },
-  sky: { preset: 'dusk', sun: { azimuth: 250.5, elevation: 6.2 }, haze: 0.48 },
+  // The first release had no atmosphere: a link without one opens with the neutral default.
+  sky: { preset: 'dusk', sun: { azimuth: 250.5, elevation: 6.2 }, haze: 0.48, atmosphere: DEFAULT_ATMOSPHERE },
   material: { id: 'sandstone' },
   water: { enabled: false, level: 0.31 },
   camera: { yaw: 187.3, pitch: 12.5, distance: 2.41, fov: 38 },
 };
+
+/**
+ * Payloads the encoder produced before the atmosphere block existed (built from the previous
+ * commit's serialize.ts). A scene at the default atmosphere must still encode to exactly these,
+ * so links shared since then, and their length, are unchanged.
+ */
+const PRE_ATMOSPHERE_PAYLOADS: [string, Scene][] = [
+  ['w-l9QyNjE-p53xzV-4YgF8O8D2JT2feGRkD7oL5H8zwwZcM9DwA', DEFAULT_SCENE],
+  [GOLDEN_PAYLOAD, GOLDEN_SCENE],
+  [
+    'w-l9QyNjE5K9D8kzWLxvgOZ9CyTvm9DA-4ZGQAuh3kfzPTBpw30PAA',
+    { ...DEFAULT_SCENE, sky: { preset: 'storm', sun: { azimuth: 100, elevation: 38 }, haze: 0.45, atmosphere: DEFAULT_ATMOSPHERE } },
+  ],
+];
+
+/** A storm with a low deck and valley fog (the storm preset's suggestion). */
+const FOGGY_ATMOSPHERE: AtmosphereState = { clouds: { coverage: 0.9, altitude: 0.3 }, fog: { density: 0.4, height: 0.35 } };
 
 /** Raw deflated payloads: valid base64url and valid deflate, arbitrary content inside. */
 const arbDeflatedText = fc.oneof(fc.string(), fc.json(), fc.string({ unit: 'binary' })).map(deflateText);
@@ -150,6 +169,47 @@ describe('share link encoding', () => {
     expect(encoded.length).toBeLessThan(200_000);
   });
 
+  it('AtmLinkOmitAtDefaults: a scene at the default atmosphere encodes exactly as before the atmosphere existed', () => {
+    for (const [payload, scene] of PRE_ATMOSPHERE_PAYLOADS) {
+      expect(encodeScene(scene)).toBe(payload);
+      expect(decodeScene(payload)).toEqual(normalizeScene(scene));
+    }
+    expect(encodeScene(DEFAULT_SCENE).length).toBe(51);
+  });
+
+  it('AtmLinkRoundTrip (P1): a non-default atmosphere travels in the link and comes back exactly', () => {
+    const foggy = normalizeScene({ ...GOLDEN_SCENE, sky: { ...GOLDEN_SCENE.sky, atmosphere: FOGGY_ATMOSPHERE } });
+    const encoded = encodeScene(foggy);
+    expect(decodeScene(encoded)).toEqual(foggy);
+    expect(decodeScene(encoded)?.sky.atmosphere).toEqual(FOGGY_ATMOSPHERE);
+    console.info(`[scene] edited scene with 2 strokes and a set atmosphere: ${encoded.length} chars`);
+    expect(encoded.length).toBeLessThanOrEqual(260);
+    // Changing any one value from its default puts the whole block in the link.
+    for (const atmosphere of [
+      { ...DEFAULT_ATMOSPHERE, clouds: { ...DEFAULT_ATMOSPHERE.clouds, coverage: 0.501 } },
+      { ...DEFAULT_ATMOSPHERE, clouds: { ...DEFAULT_ATMOSPHERE.clouds, altitude: 0 } },
+      { ...DEFAULT_ATMOSPHERE, fog: { ...DEFAULT_ATMOSPHERE.fog, density: 0.001 } },
+      { ...DEFAULT_ATMOSPHERE, fog: { ...DEFAULT_ATMOSPHERE.fog, height: 1 } },
+    ]) {
+      const s = normalizeScene({ ...DEFAULT_SCENE, sky: { ...DEFAULT_SCENE.sky, atmosphere } });
+      expect(encodeScene(s)).not.toBe(encodeScene(DEFAULT_SCENE));
+      expect(decodeScene(encodeScene(s))).toEqual(s);
+    }
+  });
+
+  it('AtmLinkRoundTrip (P1): every atmosphere the sliders can set round-trips', () => {
+    const unit = fc.integer({ min: 0, max: 1000 }).map((n) => n / 1000);
+    fc.assert(
+      fc.property(arbScene, unit, unit, unit, unit, (s, coverage, altitude, density, height) => {
+        const atmosphere = { clouds: { coverage, altitude }, fog: { density, height } };
+        const scene = normalizeScene({ ...s, sky: { ...s.sky, atmosphere } });
+        expect(scene.sky.atmosphere).toEqual(atmosphere);
+        expect(decodeScene(encodeScene(scene))).toEqual(scene);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
   it('encodes the normalized scene, not the raw one', () => {
     const raw = { ...DEFAULT_SCENE, sky: { ...DEFAULT_SCENE.sky, haze: DEFAULT_SCENE.sky.haze + 1e-8, junk: 1 } } as unknown as Scene;
     expect(encodeScene(raw)).toBe(encodeScene(DEFAULT_SCENE));
@@ -201,7 +261,7 @@ describe('decodeScene on bad input', () => {
   it('normalizes a partial JSON object into a full scene', () => {
     const s = decodeScene(deflateText('{"sky":{"preset":"storm","haze":0.81234}}'));
     expect(s).not.toBeNull();
-    expect(s?.sky).toEqual({ preset: 'storm', sun: DEFAULT_SCENE.sky.sun, haze: 0.812 });
+    expect(s?.sky).toEqual({ preset: 'storm', sun: DEFAULT_SCENE.sky.sun, haze: 0.812, atmosphere: DEFAULT_ATMOSPHERE });
     expect(s?.terrain).toEqual(DEFAULT_SCENE.terrain);
   });
 
@@ -211,7 +271,7 @@ describe('decodeScene on bad input', () => {
     expect(decodeScene(bomb)).toBeNull();
     const ms = performance.now() - started;
     console.info(`[scene] 24 MB deflate bomb (${bomb.length} chars) refused in ${ms.toFixed(0)} ms`);
-    expect(ms).toBeLessThan(2000);
+    expect(ms).toBeLessThan(timingLimit(2000));
   });
 
   it('ignores punctuation and whitespace glued onto either end of a link', () => {

@@ -101,7 +101,14 @@ export function mockModel(): StudioModel {
   return {
     terrain: { seed: 0x3a9f21c0, preset: 'peaks', presets: mockTerrainPresets(true), strokeCount: 3 },
     sculpt: { tool: 'raise', radius: 18, strength: 0.4 },
-    sky: { preset: 'dusk', presets: MOCK_SKIES, sun: { azimuth: 220, elevation: 14 }, haze: 0.45, cameraYaw: 35 },
+    sky: {
+      preset: 'dusk',
+      presets: MOCK_SKIES,
+      sun: { azimuth: 220, elevation: 14 },
+      haze: 0.45,
+      cameraYaw: 35,
+      atmosphere: { clouds: { coverage: 0.5, altitude: 0.4 }, fog: { density: 0.2, height: 0.25 } },
+    },
     material: { id: 'alpine', options: MOCK_MATERIALS },
     water: { enabled: true, level: 0.22 },
     view: { yaw: 35, pitch: 22, distance: 2.6, previewScale: 0.75 },

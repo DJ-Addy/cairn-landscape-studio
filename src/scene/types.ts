@@ -62,11 +62,37 @@ export interface SunState {
   elevation: number; // [SUN_ELEVATION_MIN, SUN_ELEVATION_MAX]
 }
 
+/**
+ * Clouds and ground fog on top of the sky preset (atmosphere spec). Every value is in [0, 1]
+ * on the 0.001 grid. DEFAULT_ATMOSPHERE is neutral: the preset's own cloud deck and no fog, so
+ * a scene at the default renders exactly as it did before the atmosphere controls existed.
+ */
+export interface AtmosphereState {
+  clouds: {
+    /** Cloud cover relative to the preset's deck: 0 clear, 0.5 the preset's own deck, 1 overcast. */
+    coverage: number;
+    /** Apparent height of the deck: 0 low and close (big clouds), 0.5 the preset's, 1 high and far. */
+    altitude: number;
+  };
+  fog: {
+    /** Ground fog thickness: 0 none, 1 dense (never fully opaque). */
+    density: number;
+    /** Top of the fog layer in heightmap units (world y = height * HEIGHT_SCALE). */
+    height: number;
+  };
+}
+
 export interface SkyState {
   preset: SkyPresetId;
   sun: SunState;
   /** Atmospheric haze density, 0 = crystal clear, 1 = thick haze. */
   haze: number;
+  /**
+   * Clouds and ground fog. Always present in memory (normalizeScene fills it from
+   * DEFAULT_ATMOSPHERE for older links); a share link leaves it out while it equals the
+   * default, so default scenes keep their original link (see encodeScene).
+   */
+  atmosphere: AtmosphereState;
 }
 
 export interface MaterialState {

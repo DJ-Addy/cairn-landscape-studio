@@ -43,7 +43,7 @@ times inside the budget on an integrated GPU.
 | Uniforms | `u` + camelCase | `uHeight`, `uImageSize`, `uCamPos`, `uCamFwd`, `uTanHalfFov`, `uSunDir`, `uFog`, `uWater` |
 | Stage inputs and outputs | `v` + camelCase | `vUv` |
 | Constants | `UPPER_SNAKE_CASE` | `HEIGHT_SCALE`, `HMAP_SIZE`, `MARCH_CAP`, `UNDER_EXT` |
-| Functions | camelCase verbs or nouns | `marchTerrain`, `softShadow`, `skyColor`, `applyHaze`, `blendWeights`, `waterLevel` |
+| Functions | camelCase verbs or nouns | `marchTerrain`, `softShadow`, `skyColor`, `applyAtmosphere`, `blendWeights`, `waterLevel` |
 
 - The renderer keeps one table of uniform names on the TypeScript side; a uniform that is
   declared but never set, or set but never declared, is a bug.
@@ -106,6 +106,19 @@ Frame time is the real budget; step counts are how we hit it.
   derivatives. An `R32F` heightmap is only linearly filterable with
   `OES_texture_float_linear`: check for it and fall back to `R16F`, which core WebGL2 can
   filter (or to manual bilinear with `texelFetch`).
+
+## Haze and ground fog
+
+- `applyAtmosphere(col, ro, rd, t, haze)` in `sky.glsl` is the only place aerial haze and ground fog
+  are applied. `renderScene` calls it exactly twice: once for the eye ray, whatever it met
+  (terrain, the water surface, or the sky over `SKY_T` with the haze weight 0, because
+  `skyColor` carries its own haze), and once for the water reflection. A new kind of surface
+  (objects) is shaded in the existing slots and leaves through the same eye-ray call, so it gets
+  fog and haze without a new call site. Never apply fog inside `shadeGround`: it also shades
+  the lake bed and the reflected terrain, which would then be fogged twice.
+- At fog density 0 the optical depth is exactly 0, so the default atmosphere renders bit for bit
+  as it did before the fog existed. Keep it that way: any change to the fog must leave
+  `uGroundFog.x == 0` a no-op.
 
 ## Water
 

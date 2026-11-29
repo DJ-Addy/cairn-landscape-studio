@@ -85,6 +85,19 @@ Defaults come from `src/scene/constants.ts`: `FINAL_RENDER_WIDTH` 1280, `FINAL_R
 
 Measured on the AMD integrated GPU (Nov 28): preview 120-135 fps at 1440 x 900 on render-test `#bench` (7.4-8.3 ms per frame) and 59.8 fps (the display's rate) while orbiting in the app; the default scene's 1280 x 720 final render in 3.9-4.1 s with all 32 samples. Compiling the preview program blocks for about 1.4 s on this GPU; the final program compiles in the background (`KHR_parallel_shader_compile`) while the preview runs.
 
+**Atmosphere (ground fog and the cloud controls, Nov 29).** The only new GLSL is `groundFog` and `applyAtmosphere` in `sky.glsl`, called once for the eye ray and once for the water reflection in `renderScene` (no new call site of `shadeGround`, `skyColor`, `cloudLayer` or `marchTerrain`); the cloud controls change only the `uCloud` values built on the CPU. Measured on the same GPU, alternating the pre-atmosphere shaders (HEAD) and the new ones in one session, while the machine was shared with other work (so single runs vary by up to 3x; medians and best runs are quoted):
+
+| Measurement | Before (HEAD) | After, default atmosphere | After, maximum (`sky=storm&cover=1&cloudh=1&fog=1&fogh=1`) |
+| --- | --- | --- | --- |
+| Preview `#bench`, 1440 x 900, ms per frame (median, best of 7) | 8.2, 7.6 | 9.3, 7.3 | 9.2, 7.6 (worst 16.5, still 60 fps) |
+| Final 1280 x 720 `#final&w=1280&h=720`, all runs 32 samples | 3.6-5.0 s | 3.4-4.9 s | 3.4-3.6 s |
+| `#compile` preview / final program, ms (median of 8) | 1794 / 2173 | 1731 / 1935 | same program |
+| First lit frame, built app (4 fresh profiles each; cold, then 2 reloads warm), final build with the Air page | cold 2.2-2.4 s, warm 0.16-1.18 s | cold 2.3-3.2 s, warm 0.16-0.90 s | n/a |
+
+With the atmosphere at its default every render-test preview and every 1280 x 720 final is pixel-identical to HEAD (default scene, each sky preset with its suggested sun and haze, Archipelago at dusk, a low camera over the water).
+
+After the verification fixes (Nov 29: `OVERCAST_COVER` 1.35 and `overcastLight` in `uniforms.ts`; no GLSL change, so the compile and first-lit-frame figures above stand), re-measured in the same alternating way on a busier machine (HEAD's own default also slowed, to a median of 11.1 ms): `#bench` medians of 5 runs, default 12.3 ms (HEAD 11.1), maximum 12.2 ms, Clear at Clouds 100 % 12.3 ms, every run 16 ms or less; 1280 x 720 finals with all 32 samples, default 3.7-4.4 s (HEAD 3.5-3.7 s) and maximum 3.8-4.1 s after a cold first run of about 8 s on both. The default renders are again pixel-identical to HEAD.
+
 ### Render job scheduler
 
 1. Freeze: copy the scene uniforms and upload the current heightmap; later `setScene` calls affect only the preview.

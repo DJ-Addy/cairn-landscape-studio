@@ -1,5 +1,5 @@
 /**
- * Image helpers for scripts/e2e.mjs: a small PNG decoder, frame statistics, the box a
+ * Image helpers for scripts/e2e.mjs: a small PNG decoder, frame statistics and differences, the box a
  * letterboxed render occupies on the canvas, and a check for the tile-border "moat" (the
  * glittering outline the water used to draw round the terrain tile at its lowest level).
  *
@@ -101,6 +101,34 @@ export function imageStats(png, box = null) {
   }
   const mean = sum / n;
   return { mean: Math.round(mean * 10) / 10, std: Math.round(Math.sqrt(Math.max(0, sum2 / n - mean * mean)) * 10) / 10 };
+}
+
+/**
+ * How much two same-sized frames differ inside a band of rows (fractions of the height, so
+ * [0, 0.25] is the top quarter): the mean absolute difference per channel (0-255) and the share
+ * of sampled pixels that changed by more than 6 levels. Used to see that a control changed the
+ * picture, and where.
+ */
+export function imageDiff(a, b, rows = [0, 1]) {
+  if (!a?.pixels || !b?.pixels || a.width !== b.width || a.height !== b.height) return null;
+  const y0 = Math.floor(rows[0] * a.height);
+  const y1 = Math.min(a.height, Math.ceil(rows[1] * a.height));
+  let n = 0;
+  let sum = 0;
+  let changed = 0;
+  for (let y = y0; y < y1; y += 2) {
+    for (let x = 0; x < a.width; x += 2) {
+      let d = 0;
+      for (let c = 0; c < 3; c++) {
+        const v = Math.abs(a.pixels[(y * a.width + x) * a.channels + c] - b.pixels[(y * b.width + x) * b.channels + c]);
+        sum += v;
+        d = Math.max(d, v);
+      }
+      if (d > 6) changed++;
+      n++;
+    }
+  }
+  return { mean: Math.round((sum / (3 * n)) * 100) / 100, changed: Math.round((changed / n) * 1000) / 1000 };
 }
 
 /** The renderer's letterbox backdrop (src/render/renderer.ts BACKDROP) as 8-bit sRGB. */

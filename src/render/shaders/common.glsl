@@ -36,6 +36,7 @@ uniform float uStars;
 uniform vec4 uCloud;         // cover, softness, scale, stretch
 uniform vec3 uCloudLit;
 uniform vec3 uCloudShade;
+uniform vec2 uGroundFog;     // ground fog: x density (0 = none), y top of the layer (world y)
 uniform float uExposure;
 
 uniform vec3 uLayerColor[4]; // shore, mid, high, cliff

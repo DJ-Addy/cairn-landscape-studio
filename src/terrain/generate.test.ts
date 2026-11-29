@@ -1,3 +1,4 @@
+import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { HEIGHT_SCALE, HEIGHTMAP_SIZE, WORLD_HALF } from '../scene/constants';
@@ -168,7 +169,7 @@ describe('generateBase', () => {
     }
     const times = Object.fromEntries(Object.entries(best).map(([id, ms]) => [id, Math.round(ms * 10) / 10]));
     console.log(`[terrain] generateBase, fastest of 7 (ms): ${JSON.stringify(times)}`);
-    for (const id of TERRAIN_PRESET_IDS) expect(best[id], id).toBeLessThan(100);
+    for (const id of TERRAIN_PRESET_IDS) expect(best[id], id).toBeLessThan(timingLimit(100));
   }, 30_000);
 
   it('labels and describes every preset', () => {

@@ -75,6 +75,11 @@ export function UiLab() {
       onSun: (sun) => patch((m) => ({ ...m, sky: { ...m.sky, sun } })),
       onSkyPreset: (id) => patch((m) => ({ ...m, sky: { ...m.sky, preset: id } })),
       onHaze: (haze) => patch((m) => ({ ...m, sky: { ...m.sky, haze } })),
+      onAtmosphere: (p) =>
+        patch((m) => {
+          const a = m.sky.atmosphere;
+          return { ...m, sky: { ...m.sky, atmosphere: { clouds: { ...a.clouds, ...p.clouds }, fog: { ...a.fog, ...p.fog } } } };
+        }),
       onMaterial: (id) => patch((m) => ({ ...m, material: { ...m.material, id } })),
       onWaterToggle: (enabled) => patch((m) => ({ ...m, water: { ...m.water, enabled } })),
       onWaterLevel: (level) => patch((m) => ({ ...m, water: { enabled: true, level } })),

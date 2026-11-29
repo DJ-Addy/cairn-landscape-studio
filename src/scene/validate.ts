@@ -19,6 +19,14 @@ import {
   CAMERA_FOV_MIN,
   CAMERA_PITCH_MAX,
   CAMERA_PITCH_MIN,
+  CLOUD_ALTITUDE_MAX,
+  CLOUD_ALTITUDE_MIN,
+  CLOUD_COVERAGE_MAX,
+  CLOUD_COVERAGE_MIN,
+  FOG_DENSITY_MAX,
+  FOG_DENSITY_MIN,
+  FOG_HEIGHT_MAX,
+  FOG_HEIGHT_MIN,
   HAZE_MAX,
   HAZE_MIN,
   HEIGHTMAP_SIZE,
@@ -27,7 +35,7 @@ import {
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from './constants';
-import { DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
 import { clamp } from './math';
 import {
   BRUSH_MODES,
@@ -35,6 +43,7 @@ import {
   SCENE_VERSION,
   SKY_PRESET_IDS,
   TERRAIN_PRESET_IDS,
+  type AtmosphereState,
   type BrushMode,
   type BrushStroke,
   type CameraState,
@@ -65,7 +74,7 @@ export const MAX_STROKE_WORK = 20_000_000;
 
 /** Grid steps per unit for the quantized fields. */
 const ANGLE_STEPS = 10; // 0.1 degree
-const UNIT_STEPS = 1000; // haze, water level, camera distance: 0.001
+const UNIT_STEPS = 1000; // haze, atmosphere, water level, camera distance: 0.001
 const FOV_STEPS = 10; // 0.1 degree
 const STRENGTH_STEPS = 100; // 0.01
 
@@ -154,6 +163,35 @@ function normalizeTerrain(x: unknown): TerrainState {
   };
 }
 
+/** Missing or unreadable values fall back to DEFAULT_ATMOSPHERE, one field at a time. */
+function normalizeAtmosphere(x: unknown): AtmosphereState {
+  const a = recordOrEmpty(x);
+  const clouds = recordOrEmpty(a.clouds);
+  const fog = recordOrEmpty(a.fog);
+  const d = DEFAULT_ATMOSPHERE;
+  return {
+    clouds: {
+      coverage: gridNumber(clouds.coverage, d.clouds.coverage, CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX, UNIT_STEPS),
+      altitude: gridNumber(clouds.altitude, d.clouds.altitude, CLOUD_ALTITUDE_MIN, CLOUD_ALTITUDE_MAX, UNIT_STEPS),
+    },
+    fog: {
+      density: gridNumber(fog.density, d.fog.density, FOG_DENSITY_MIN, FOG_DENSITY_MAX, UNIT_STEPS),
+      height: gridNumber(fog.height, d.fog.height, FOG_HEIGHT_MIN, FOG_HEIGHT_MAX, UNIT_STEPS),
+    },
+  };
+}
+
+/** True when an atmosphere is the neutral default (the share link then leaves it out). */
+export function isDefaultAtmosphere(a: AtmosphereState): boolean {
+  const d = DEFAULT_ATMOSPHERE;
+  return (
+    a.clouds.coverage === d.clouds.coverage &&
+    a.clouds.altitude === d.clouds.altitude &&
+    a.fog.density === d.fog.density &&
+    a.fog.height === d.fog.height
+  );
+}
+
 function normalizeSky(x: unknown): SkyState {
   const s = recordOrEmpty(x);
   const sun = recordOrEmpty(s.sun);
@@ -165,6 +203,7 @@ function normalizeSky(x: unknown): SkyState {
       elevation: gridNumber(sun.elevation, d.sun.elevation, SUN_ELEVATION_MIN, SUN_ELEVATION_MAX, ANGLE_STEPS),
     },
     haze: gridNumber(s.haze, d.haze, HAZE_MIN, HAZE_MAX, UNIT_STEPS),
+    atmosphere: normalizeAtmosphere(s.atmosphere),
   };
 }
 

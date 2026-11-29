@@ -78,19 +78,26 @@ applied while dragging, and `applyStroke` replays exactly those dabs in order.
 ```ts
 // defaults.ts
 export const DEFAULT_SCENE: Scene; // the scene a first-time visitor sees: already lit, already pretty
+export const DEFAULT_ATMOSPHERE: AtmosphereState; // { clouds: { coverage: 0.5, altitude: 0.5 }, fog: { density: 0, height: 0.3 } }:
+// neutral (each sky preset's own cloud deck, no ground fog); DEFAULT_SCENE.sky.atmosphere is this
 
 // validate.ts: never throws
 export function normalizeScene(input: unknown): Scene; // fills gaps from DEFAULT_SCENE, clamps ranges
 // (water level to [WATER_LEVEL_MIN, WATER_LEVEL_MAX] = [0.02, 0.8]), wraps angles into [0, 360),
 // rounds quantized fields (stroke points/radius to integers, strength to 0.01), drops malformed
-// strokes, and keeps the newest strokes that fit both caps below (capStrokes)
+// strokes, and keeps the newest strokes that fit both caps below (capStrokes); sky.atmosphere is
+// filled field by field from DEFAULT_ATMOSPHERE (older links have none), clamped to [0, 1] and
+// snapped to the 0.001 grid
+export function isDefaultAtmosphere(a: AtmosphereState): boolean; // all four values at the default
 export const MAX_STROKE_POINTS = 60_000;     // dab centres across all strokes (bounds link size)
 export const MAX_STROKE_WORK = 20_000_000;   // strokeWork across all strokes (bounds replay time, ~100 ms)
 export function capStrokes(strokes: readonly BrushStroke[]): BrushStroke[];
 export function scenesEqual(a: Scene, b: Scene): boolean;
 
 // serialize.ts: #scene=base64url(deflateRaw(JSON, LINK_DICTIONARY))
-export function encodeScene(scene: Scene): string;
+export function encodeScene(scene: Scene): string; // the JSON leaves out every newer block that holds its
+// default (today sky.atmosphere), so such a scene keeps exactly the payload it had before the block
+// existed; decodeScene's normalizeScene fills it back in
 export function decodeScene(encoded: string): Scene | null; // null for garbage; result is normalized.
 // Characters outside the base64url alphabet at either end (the '.', ')', '>', quotes and spaces
 // chat apps glue onto links) are ignored; a payload character is never dropped.
@@ -135,11 +142,12 @@ decode. While editing, src/app/urlSync.ts rewrites the address bar's #scene= wit
 export interface SkyPresetDef {
   id: SkyPresetId; label: string;
   swatch: string;                      // CSS background for a small dome tile in the UI
-  suggested: { sun: SunState; haze: number }; // applied when the user picks the preset
+  suggested: { sun: SunState; haze: number; atmosphere: AtmosphereState }; // applied together, one undo step, when the user picks the preset
   framed?: boolean;                    // the light is composed to sit inside the frame (blood moon)
   /* shader params: zenith/horizon colours, sun colour and size, ambient, haze colour … */
 }
-// `suggested.sun` is composed for the default camera. The app (src/app/skySun.ts) keeps its
+// `suggested.sun` is composed for the default camera. Picking a preset applies its sun, haze and
+// atmosphere in one scene update (withSkyPreset in src/app/skySun.ts). The app keeps its
 // azimuth at the same offset from the current camera yaw, and lowers a framed light as the
 // camera tilts down, so a preset looks composed from any view. The sky dome control
 // (src/ui/SkyDome.tsx, src/ui/domeMath.ts) is drawn heading-up from the camera; its labels and
@@ -201,6 +209,15 @@ the interface stays responsive and Cancel works. Cancel returns to `preview`. A 
 loss mid-render cancels to the preview; one while a result is shown keeps the result and shows
 the kept frame again on restore.
 
+Atmosphere: the Clouds and Cloud height values are turned into the deck's cover and projection
+scale on the CPU (`effectiveCloudCover`, `cloudAltitudeScale` in src/render/uniforms.ts) and
+travel in the existing `uCloud`; Clouds at 100 % is a closed sheet (`OVERCAST_COVER` 1.35), and
+past the preset's own deck `overcastLight` dims the direct sun and its bounce and raises the sky
+light (exactly 1 at or below 0.5, so old links keep their light); ground fog is `uGroundFog`
+(density, top of the layer in world y, on the water level's scale). In the shader, `applyAtmosphere` (sky.glsl: ground fog, then aerial haze) is the one place
+either is applied, called once for the eye ray whatever it met (terrain, water surface or sky)
+and once for the water reflection, so any new surface gets both by leaving through the same call.
+
 Quality settings (src/render/shaders.ts) are shared by both programs: `PREVIEW_QUALITY` and
 `FINAL_QUALITY` differ only in step counts, octaves and shadow precision. Both cap the march's
 horizontal advance per step at `marchCap` (1.25 texels), so thin spires are never stepped over
@@ -215,6 +232,21 @@ pixel into a float accumulation buffer until the sample target is met; read back
 Components take props and callbacks; they do not import the renderer. Dev-only `ui-lab.html`
 renders every component with mock data for visual checks.
 
+```ts
+// controls.tsx: the racks never grow, so a slab with more controls than fit gets pages
+export interface SlabPage<T extends string> { id: T; label: string; hint: string; testId: string; content: ReactNode }
+export function PagedSlab<T extends string>(props: {
+  title: string; icon: IconName; pages: readonly SlabPage<T>[]; page: T; onPage: (id: T) => void;
+  children?: ReactNode; // always in view under the pages
+}): JSX.Element;
+// A selector switch in the slab head (role tablist) picks the page; every page shares one grid
+// cell, so the slot is as tall as the tallest page and switching never moves the panels below.
+// In the stacked editor (STACKED_QUERY in useMediaQuery.ts, the same query as studio.css's
+// stacked block) all pages show, the switch is not rendered and each page is a named group
+// (role group, aria-label), never a tab panel without its tab. Sky & light uses it (Sun: the
+// dome; Air: Haze, Clouds, Cloud height, Fog, Fog height, testids sky-tab-sun / sky-tab-air).
+```
+
 ### `src/app/`, `src/main.tsx`, `src/export/` (wiring)
 
 - Boot: `initialScene()` → store; create `CairnRenderer` on the viewport canvas; build the
@@ -224,13 +256,19 @@ renders every component with mock data for visual checks.
   camera drag, resize, brush cursor), plus continuously while the pointer is interacting. Once
   the view has been still for 160 ms with no button held, draw one frame at full resolution
   (`renderPreview({ scale: 1 })`), so the resting image is sharp at any preview scale.
+- Sky: `withSkyPreset(scene, id)` (src/app/skySun.ts) applies a sky preset's colours, its
+  suggested sun turned with the view, its haze and its clouds and fog in one undo step (a
+  preset's fog lowered to the terrain preset's relief, `fogHeightFor`, so Storm over Dunes is
+  mist in the troughs); `withAtmosphere(sky, patch)` changes Air slider values, clamped and
+  snapped like a link, each slider with its own coalesce key so one drag is one undo step.
 - Presets: picking a terrain preset also sets the camera pitch and distance from
   `PRESET_VIEWS` (src/app/presetViews.ts; yaw kept) and the preset's suggested look from
   `PRESET_LOOKS` (Dunes: Sandstone with the water off; other presets keep the current material
   and water), all in one undo step (`withTerrainPreset`). Switching the water on never drowns a
   whole terrain: when the level is at or above the preset's relief (the Dunes sand sea under the
   default sea level), the water comes in at the preset's `waterLevel` (Dunes: 0.08, lagoons in
-  the troughs; `withWaterSwitched`). Reset view returns to the default yaw
+  the troughs; `withWaterSwitched`). Fog that is on keeps its share of the land across a
+  terrain change (`withFogForTerrain` in src/app/skySun.ts). Reset view returns to the default yaw
   and fov with the current preset's framing.
 - Camera and undo: camera moves (orbit, wheel, keys, trackball, Reset view) are not undo steps
   (`history: 'skip'`). Slider and sun-dome gestures call `endCoalesce()` when they end, so two
@@ -265,7 +303,9 @@ renders every component with mock data for visual checks.
 ## Dev pages and the smoke test
 
 - `index.html`: the app. `render-test.html`: renderer look-dev page (renders a scene preview and,
-  with `#final`, a small final render). `ui-lab.html`: component gallery with mock data.
+  with `#final`, a small final render; hash options for every scene field, including `cover`,
+  `cloudh`, `fog`, `fogh` and `atm=<sky id>` for the atmosphere, are listed in
+  src/render/renderTest.ts). `ui-lab.html`: component gallery with mock data.
   Only `index.html` is part of the production build.
 - Every page sets `window.__cairn = { ready: true, ... }` when it has drawn, or `{ error }`.
   The app adds functions for tests: `scene()`, `status()`, `previewMs()`, `heights()` (a
@@ -274,7 +314,10 @@ renders every component with mock data for visual checks.
 - `node scripts/e2e.mjs [--shots]` (`npm run e2e`) drives the PRD's core flow through the real
   interface with the `data-testid`s (see the header comment), then the review fixes on fresh
   pages (frame guides, undo and the camera, water extremes, Dunes, damaged links, the sculpt
-  cap, phone and short or narrow windows): 61 checks, non-zero exit on any failure.
+  cap, phone and short or narrow windows) and the atmosphere (Sun and Air pages, fog and cloud
+  pixel checks, a fogged link on desktop and phone, both rack pages at six sizes with every slab
+  title on one line, the Sky & light accessibility tree on the desktop and stacked): 77 checks,
+  non-zero exit on any failure.
 - Unit and property tests sit next to their modules (`src/**/*.test.ts`, Node only); the list
   of files and the spec each serves is in `.kiro/steering/structure.md`. The PRD properties:
   P1 `src/scene/serialize.test.ts`, P2 `src/terrain/generate.test.ts`, P3
@@ -295,7 +338,8 @@ Measured on the dev machine's AMD Radeon integrated GPU on Nov 28 (how each is c
   Measured 3.9-4.1 s with all 32 samples.
 - Terrain generation: under 50 ms for 256² (measured 17-36 ms per preset); a brush dab and its
   patch upload well under 4 ms (measured at most 0.15 ms and 0.6 ms).
-- Production bundle: under 400 kB of JS gzipped (measured 131.5 kB), no external network
+- Production bundle: under 400 kB of JS gzipped (measured 131.5 kB; 134.7 kB on Nov 29 with the
+  atmosphere), no external network
   requests at runtime (measured: none).
 
 ## Originality guardrails

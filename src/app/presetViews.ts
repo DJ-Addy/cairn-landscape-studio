@@ -1,5 +1,6 @@
 import type { CameraState, MaterialId, Scene, TerrainPresetId } from '../scene/types';
 import { TERRAIN_PRESETS } from '../terrain/presets';
+import { withFogForTerrain } from './skySun';
 
 /**
  * The camera tilt and distance each terrain preset is framed with when it is picked (the yaw
@@ -52,7 +53,8 @@ export function withWaterSwitched(s: Scene, enabled: boolean): Scene {
 
 /**
  * The scene after picking a terrain preset: a fresh terrain at the current seed, the preset's
- * framing (yaw kept) and its suggested look, all in one update, so one undo step.
+ * framing (yaw kept) and its suggested look, and any fog moved to keep its share of the new
+ * land (withFogForTerrain), all in one update, so one undo step.
  */
 export function withTerrainPreset(s: Scene, id: TerrainPresetId): Scene {
   const look = PRESET_LOOKS[id];
@@ -62,5 +64,6 @@ export function withTerrainPreset(s: Scene, id: TerrainPresetId): Scene {
     camera: { ...s.camera, ...PRESET_VIEWS[id] },
     material: look?.material && look.material !== s.material.id ? { id: look.material } : s.material,
     water: look?.water !== undefined && look.water !== s.water.enabled ? { ...s.water, enabled: look.water } : s.water,
+    sky: withFogForTerrain(s.sky, s.terrain.preset, id),
   };
 }

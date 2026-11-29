@@ -17,6 +17,12 @@
  * trailing '.', and a pasted unreadable link; a scene at the share link's sculpt cap refuses a
  * new stroke with a notice; a phone on its side gets the viewer; a 1280 x 630 window shows the
  * Water and View controls unobstructed; a 700 px fine-pointer window gets the stacked editor.
+ *
+ * And the atmosphere spec: the Sky & light Sun and Air pages (as tabs on the desktop, as named
+ * groups in the stacked editor), a preset's clouds and fog on the Air sliders, Fog and Clouds
+ * changing the preview where they should, one undo step per slider drag, a link that carries
+ * clouds and fog (on the desktop and in the phone viewer), and both pages fitting their rack at
+ * six laptop sizes with the core controls and Render on screen and every slab title on one line.
  * Image checks live in scripts/e2e-image.mjs.
  *
  * Usage: node scripts/e2e.mjs [--headed] [--shots]   (--shots saves screenshots to shots/e2e-*.png)
@@ -25,7 +31,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodePng, imageStats, letterboxBox, noTileMoat, tileEdgeContrast } from './e2e-image.mjs';
+import { decodePng, imageDiff, imageStats, letterboxBox, noTileMoat, tileEdgeContrast } from './e2e-image.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
@@ -336,18 +342,29 @@ async function run(browser, base) {
     const { suggestedSun } = await import('/src/app/skySun.ts');
     const camera = window.__cairn.scene().camera;
     return Object.fromEntries(
-      Object.entries(presets.SKY_PRESETS).map(([k, v]) => [k, { sun: suggestedSun(k, camera), haze: v.suggested.haze }]),
+      Object.entries(presets.SKY_PRESETS).map(([k, v]) => [
+        k,
+        { sun: suggestedSun(k, camera), haze: v.suggested.haze, atmosphere: v.suggested.atmosphere },
+      ]),
     );
   });
   for (const id of ['dusk', 'storm', 'bloodMoon']) {
     await tid(`sky-preset-${id}`).click();
     const sky = await until(page, (want) => window.__cairn.scene().sky.preset === want && window.__cairn.scene().sky, id);
-    check(`sky preset ${id} applies its sun and haze`, sky.preset === id && deepEqual(sky.sun, suggested[id].sun) && sky.haze === suggested[id].haze, sky);
+    check(
+      `sky preset ${id} applies its sun, haze, clouds and fog`,
+      sky.preset === id &&
+        deepEqual(sky.sun, suggested[id].sun) &&
+        sky.haze === suggested[id].haze &&
+        deepEqual(sky.atmosphere, suggested[id].atmosphere),
+      sky,
+    );
     await page.waitForTimeout(120);
     await shot(page, `sky-${id}`);
   }
 
-  // 7. Haze slider: click near 70 % of the track.
+  // 7. Haze slider, on the Sky & light Air page: click near 70 % of the track.
+  await tid('sky-tab-air').click();
   const hazeBox = await tid('haze').boundingBox();
   await tid('haze').click({ position: { x: hazeBox.width * 0.7, y: hazeBox.height / 2 } });
   const haze = (await scene()).sky.haze;
@@ -1053,6 +1070,17 @@ async function layoutChecks(browser, base) {
           Object.values(reach).every((v) => v === 'ok'),
         { ...lay, reach },
       );
+      // The stacked editor shows both Sky & light pages without their switch, so a screen
+      // reader must meet two named groups there, never tab panels whose tabs are missing.
+      const aria = await page.locator('.slab--paged').ariaSnapshot();
+      const refs = await page.evaluate(() =>
+        [...document.querySelectorAll('.slab--paged [aria-labelledby], .slab--paged [aria-controls]')].map((el) => el.getAttribute('role')),
+      );
+      check(
+        '700 x 900 stacked editor: Sky & light shows its Sun and Air pages as named groups, with no tabs or tab panels',
+        /group "Sun"/.test(aria) && /group "Air"/.test(aria) && !/- tab(list|panel)?\b/.test(aria) && refs.length === 0,
+        { aria, refs },
+      );
       if (SHOTS) {
         await page.evaluate(() => document.querySelector('.studio').scrollTo({ top: 0, behavior: 'instant' }));
         await page.screenshot({ path: resolve(root, 'shots', 'e2e-700x900.png') });
@@ -1060,6 +1088,337 @@ async function layoutChecks(browser, base) {
     } else check('700 x 900 page becomes ready', false);
     await ctx.close();
   }
+}
+
+/** Every control a user needs for the core flow, in both racks (decisions.md item 4). */
+const CORE_IDS = [
+  'terrain-preset-peaks',
+  'terrain-preset-canyon',
+  'randomize',
+  'tool-orbit',
+  'tool-smooth',
+  'material-alpine',
+  'material-moonstone',
+  'water-toggle',
+  'water-level',
+  'sky-tab-sun',
+  'sky-tab-air',
+  'sky-preset-clear',
+  'sky-preset-bloodMoon',
+  'render',
+];
+
+/**
+ * In the page: whether each control is on screen, inside its rack and on top where a click
+ * lands, and how far each rack scrolls or overflows.
+ */
+function probeLayout(ids) {
+  const status = (el) => {
+    if (!el) return 'missing';
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return 'hidden';
+    if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return 'off screen';
+    const rack = el.closest('.rack');
+    if (rack) {
+      const rr = rack.getBoundingClientRect();
+      if (r.top < rr.top - 1 || r.bottom > rr.bottom + 1) return 'clipped by its rack';
+    }
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (!top || !(top === el || el.contains(top))) {
+      return `covered by ${top ? String(top.className?.baseVal ?? top.className ?? top.tagName).slice(0, 40) : 'nothing'}`;
+    }
+    return 'ok';
+  };
+  const controls = Object.fromEntries(ids.map((id) => [id, status(document.querySelector(`[data-testid="${id}"]`))]));
+  const racks = [...document.querySelectorAll('.rack')].map((r) => ({ scrollTop: r.scrollTop, over: r.scrollHeight - r.clientHeight }));
+  return { viewer: !!document.querySelector('.studio--narrow'), controls, racks };
+}
+
+/**
+ * In the page: every slab head that is shown, with its title's line count and how far its
+ * contents reach past the head's padding box (a title wrapping under a page switch, or a
+ * switch pushed out of its head, is a layout bug).
+ */
+function probeHeads() {
+  return [...document.querySelectorAll('.slab__head')]
+    .filter((head) => head.getBoundingClientRect().width > 0)
+    .map((head) => {
+      const h = head.querySelector('h2');
+      const lineHeight = parseFloat(getComputedStyle(h).lineHeight) || parseFloat(getComputedStyle(h).fontSize);
+      const box = head.getBoundingClientRect();
+      const parts = [...head.children].filter((c) => c.getBoundingClientRect().width > 0);
+      // The page switch tucks 6 px into the head's right padding by design (.pager margin).
+      const reach = Math.max(...parts.map((c) => c.getBoundingClientRect().right)) - box.right;
+      return { title: h.textContent, lines: Math.round(h.getBoundingClientRect().height / lineHeight), spill: Math.max(0, Math.round(reach)) };
+    });
+}
+
+/**
+ * 23. Both Sky & light pages fit the rack at six laptop sizes (atmosphere spec R3.2), and
+ * every slab title stays on one line in its head (the 244 px racks at 1100 px wide and under).
+ */
+async function rackPageChecks(browser, base) {
+  const pages = [
+    ['sky-tab-sun', ['sky-dome', 'sun-readout']],
+    ['sky-tab-air', ['haze', 'clouds', 'cloud-height', 'fog', 'fog-height']],
+  ];
+  for (const [width, height] of [
+    [1280, 900],
+    [1280, 720],
+    [1280, 630],
+    [1280, 541],
+    [1093, 551],
+    [1024, 768],
+  ]) {
+    const { ctx, page, ok } = await openApp(browser, base, `rack-${width}x${height}`, { viewport: { width, height } });
+    if (ok) {
+      await page.waitForTimeout(200);
+      const result = {};
+      const heads = {};
+      for (const [tab, ids] of pages) {
+        await page.getByTestId(tab).click();
+        await page.mouse.move(5, 5);
+        result[tab] = await page.evaluate(probeLayout, [...CORE_IDS, ...ids]);
+        heads[tab] = await page.evaluate(probeHeads);
+      }
+      const bad = Object.values(result).flatMap((r) => [
+        ...(r.viewer ? ['phone viewer'] : []),
+        ...Object.entries(r.controls)
+          .filter(([, v]) => v !== 'ok')
+          .map(([k, v]) => `${k}: ${v}`),
+        ...r.racks.filter((k) => k.scrollTop !== 0 || k.over > 0).map((k) => `rack overflow ${JSON.stringify(k)}`),
+      ]);
+      const badHeads = Object.values(heads)
+        .flat()
+        .filter((h) => h.lines !== 1 || h.spill > 0)
+        .map((h) => `${h.title}: ${h.lines} lines, ${h.spill} px out of its head`);
+      if (badHeads.length) bad.push(...new Set(badHeads));
+      check(
+        `${width} x ${height}: both Sky & light pages fit the rack, with the core controls and Render on screen and unobstructed, and every slab title on one line`,
+        bad.length === 0,
+        bad.length ? { bad } : { racks: result['sky-tab-air'].racks },
+      );
+      if (SHOTS && width === 1280 && height === 630) await page.screenshot({ path: resolve(root, 'shots', 'e2e-1280x630-air.png') });
+    } else check(`${width} x ${height} page becomes ready`, false);
+    await ctx.close();
+  }
+}
+
+// ------------------------------------------------------------------ atmosphere
+
+/** Sets a range slider to an end of its track from the keyboard (Home or End): one gesture. */
+async function sliderKey(page, testId, key) {
+  await page.getByTestId(testId).focus();
+  await page.keyboard.press(key);
+}
+
+/** Clicks a range slider at a fraction of its track, as a user would. */
+async function sliderClick(page, testId, fraction) {
+  const box = await page.getByTestId(testId).boundingBox();
+  await page.getByTestId(testId).click({ position: { x: box.width * fraction, y: box.height / 2 } });
+}
+
+/** The live preview once it has settled at full resolution, decoded. */
+async function previewFrame(page) {
+  await page.mouse.move(5, 5);
+  await settle(page, 600);
+  return decodePng(await page.locator('canvas').first().screenshot());
+}
+
+const AIR_IDS = ['haze', 'clouds', 'cloud-height', 'fog', 'fog-height'];
+
+/** In the page: the Air sliders' values as numbers. */
+function airValues() {
+  const v = (id) => Number(document.querySelector(`[data-testid="${id}"]`)?.value);
+  return { coverage: v('clouds'), altitude: v('cloud-height'), density: v('fog'), height: v('fog-height') };
+}
+
+const sameAsSliders = (a, v) =>
+  !!a && v.coverage === a.clouds.coverage && v.altitude === a.clouds.altitude && v.density === a.fog.density && v.height === a.fog.height;
+
+/**
+ * 22. The atmosphere through the interface (1440 x 900): the Air page, a preset's clouds and
+ * fog on its sliders, Fog and Clouds changing the preview where they should, one undo step per
+ * slider drag, a link that carries clouds and fog, and that link in the phone viewer.
+ */
+async function atmosphereChecks(browser, base) {
+  const origin = base.replace(/\/$/, '');
+  const { ctx, page, ok } = await openApp(browser, base, 'atmosphere', { viewport: { width: 1440, height: 900 } });
+  if (!check('atmosphere: a fresh studio becomes ready', ok)) return ctx.close();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const tid = (id) => page.getByTestId(id);
+  const atm = () => page.evaluate(() => window.__cairn.scene().sky.atmosphere);
+  const shown = (ids) =>
+    page.evaluate(
+      (list) =>
+        Object.fromEntries(
+          list.map((id) => {
+            const el = document.querySelector(`[data-testid="${id}"]`);
+            if (!el) return [id, 'missing'];
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return [id, top && (top === el || el.contains(top)) ? 'shown' : 'hidden'];
+          }),
+        ),
+      ids,
+    );
+  await page.mouse.move(5, 5);
+
+  // The Sun page comes first; the Air switch swaps the dome for the five air sliders.
+  const sunPage = await shown(['sky-dome', ...AIR_IDS]);
+  await tid('sky-tab-air').click();
+  const airPage = await shown(['sky-dome', ...AIR_IDS]);
+  const selected = await page.evaluate(() =>
+    [...document.querySelectorAll('[role="tab"]')].map((t) => `${t.dataset.testid}:${t.getAttribute('aria-selected')}`),
+  );
+  // What a screen reader meets: a tab list with Air selected and exactly one panel, Air's.
+  const aria = await page.locator('.slab--paged').ariaSnapshot();
+  const panels = aria.match(/tabpanel "[^"]*"/g) ?? [];
+  check(
+    'Sky & light opens on the Sun page; the Air switch shows Haze, Clouds, Cloud height, Fog and Fog height instead of the dome',
+    sunPage['sky-dome'] === 'shown' &&
+      AIR_IDS.every((id) => sunPage[id] === 'hidden') &&
+      airPage['sky-dome'] === 'hidden' &&
+      AIR_IDS.every((id) => airPage[id] === 'shown') &&
+      deepEqual(selected, ['sky-tab-sun:false', 'sky-tab-air:true']) &&
+      /tablist "Sky & light pages"/.test(aria) &&
+      /tab "Air" \[selected\]/.test(aria) &&
+      deepEqual(panels, ['tabpanel "Air"']),
+    { sunPage, airPage, selected, panels },
+  );
+
+  // Storm brings its own clouds and fog, and the Air sliders show them.
+  const stormAtm = await page.evaluate(async () => (await import('/src/sky/presets.ts')).SKY_PRESETS.storm.suggested.atmosphere);
+  await tid('sky-preset-storm').click();
+  await until(page, () => window.__cairn.scene().sky.preset === 'storm');
+  const stormNow = await atm();
+  const stormSliders = await page.evaluate(airValues);
+  check(
+    'picking Storm sets its clouds and fog, and the Air sliders show them',
+    deepEqual(stormNow, stormAtm) && sameAsSliders(stormAtm, stormSliders),
+    { atmosphere: stormNow, sliders: stormSliders },
+  );
+
+  // Fog: none against half on Storm. It fills the low frame (water, valleys) and leaves the sky.
+  await sliderKey(page, 'fog', 'Home');
+  const noFog = await previewFrame(page);
+  const fog0 = (await atm()).fog.density;
+  await sliderClick(page, 'fog', 0.5);
+  const halfFog = await previewFrame(page);
+  const fog1 = (await atm()).fog.density;
+  const fogLow = imageDiff(noFog, halfFog, [0.6, 1]);
+  const fogSky = imageDiff(noFog, halfFog, [0, 0.2]);
+  metrics.fogDiff = { low: fogLow, sky: fogSky };
+  check(
+    'Fog from 0 to 50% on Storm changes the preview low in the frame, not the sky above',
+    fog0 === 0 && Math.abs(fog1 - 0.5) < 0.08 && fogLow?.mean > 4 && fogLow.changed > 0.3 && fogSky?.mean < fogLow.mean / 4,
+    { fog0, fog1, fogLow, fogSky },
+  );
+
+  // Cloud height: a low deck against a high one changes the sky.
+  await sliderKey(page, 'cloud-height', 'Home');
+  const lowDeck = await previewFrame(page);
+  await sliderKey(page, 'cloud-height', 'End');
+  const highDeck = await previewFrame(page);
+  const heights = [stormAtm.clouds.altitude, (await atm()).clouds.altitude];
+  const deckDiff = imageDiff(lowDeck, highDeck, [0, 0.25]);
+  check('Cloud height from 0 to 100% changes the cloud deck in the preview', heights[1] === 1 && deckDiff?.mean > 3 && deckDiff.changed > 0.2, {
+    heights,
+    deckDiff,
+  });
+
+  // Clouds: a clear sky against overcast.
+  await sliderKey(page, 'clouds', 'Home');
+  const clearSky = await previewFrame(page);
+  const c0 = (await atm()).clouds.coverage;
+  await sliderKey(page, 'clouds', 'End');
+  const overcast = await previewFrame(page);
+  const c1 = (await atm()).clouds.coverage;
+  const skyDiff = imageDiff(clearSky, overcast, [0, 0.25]);
+  metrics.cloudDiff = skyDiff;
+  check('Clouds from 0 to 100% changes the sky in the preview', c0 === 0 && c1 === 1 && skyDiff?.mean > 6 && skyDiff.changed > 0.3, {
+    c0,
+    c1,
+    skyDiff,
+  });
+
+  // One drag on an Air slider is one undo step, and the step before it stays.
+  const beforeDrag = await atm();
+  const fogBox = await tid('fog').boundingBox();
+  const y = fogBox.y + fogBox.height / 2;
+  await page.mouse.move(fogBox.x + fogBox.width * 0.5, y);
+  await page.mouse.down();
+  await page.mouse.move(fogBox.x + fogBox.width * 0.85, y, { steps: 10 });
+  await page.mouse.up();
+  const dragged = await atm();
+  await tid('undo').click();
+  const undone = await atm();
+  await tid('redo').click();
+  const redone = await atm();
+  check(
+    'one drag on the Fog slider is one undo step (undo and redo)',
+    dragged.fog.density > beforeDrag.fog.density + 0.15 && deepEqual(undone, beforeDrag) && deepEqual(redone, dragged),
+    { beforeDrag: beforeDrag.fog, dragged: dragged.fog, undone: undone.fog, redone: redone.fog },
+  );
+
+  // Fog height too, then copy the link and reopen it: the same scene and the same Air sliders.
+  await sliderClick(page, 'fog-height', 0.42);
+  await page.waitForTimeout(100);
+  const sceneAtCopy = await page.evaluate(() => window.__cairn.scene());
+  await tid('copy-link').click();
+  await page.waitForTimeout(200);
+  let link = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+  if (!link.includes('#scene=')) link = await page.evaluate(() => location.href);
+  const p2 = await ctx.newPage();
+  watchConsole(p2, 'atmosphere-link');
+  await p2.goto(link, { waitUntil: 'load' });
+  await waitReady(p2);
+  const reopened = await p2.evaluate(() => window.__cairn.scene());
+  await p2.getByTestId('sky-tab-air').click();
+  const reopenedSliders = await p2.evaluate(airValues);
+  const DEFAULT_ATM = await page.evaluate(async () => JSON.parse(JSON.stringify((await import('/src/scene/defaults.ts')).DEFAULT_ATMOSPHERE)));
+  check(
+    'a link with clouds and fog reopens exactly the same scene, with the Air sliders where they were',
+    deepEqual(reopened, sceneAtCopy) && !deepEqual(reopened.sky.atmosphere, DEFAULT_ATM) && sameAsSliders(sceneAtCopy.sky.atmosphere, reopenedSliders),
+    { atmosphere: reopened.sky.atmosphere, sliders: reopenedSliders, linkLength: link.length },
+  );
+  await p2.close();
+
+  // The phone viewer opens the fogged link: the same scene, no Air controls, the fog in its
+  // preview (compared with the same link without fog, built by the app's own encoder).
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const openPhone = async (url, label) => {
+    const pp = await phone.newPage();
+    watchConsole(pp, label);
+    await pp.goto(url, { waitUntil: 'load' });
+    await waitReady(pp);
+    await settle(pp, 600);
+    return pp;
+  };
+  const pf = await openPhone(link, 'atmosphere-phone');
+  const phoneScene = await pf.evaluate(() => window.__cairn.scene());
+  const phoneLayout = await pf.evaluate(() => ({
+    viewer: !!document.querySelector('.studio--narrow'),
+    airControls: document.querySelectorAll('[data-testid="fog"], [data-testid="clouds"], [data-testid="sky-tab-air"]').length,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  const fogged = decodePng(await pf.locator('canvas').first().screenshot());
+  const clearLink = await pf.evaluate(async () => {
+    const { sceneToUrl } = await import('/src/scene/serialize.ts');
+    const s = window.__cairn.scene();
+    return sceneToUrl({ ...s, sky: { ...s.sky, atmosphere: { ...s.sky.atmosphere, fog: { ...s.sky.atmosphere.fog, density: 0 } } } });
+  });
+  if (SHOTS) await pf.screenshot({ path: resolve(root, 'shots', 'e2e-phone-fog.png') });
+  const pc = await openPhone(clearLink, 'atmosphere-phone-clear');
+  const unfogged = decodePng(await pc.locator('canvas').first().screenshot());
+  const phoneFog = imageDiff(unfogged, fogged);
+  check(
+    'phone: a fogged link opens in the viewer, same scene, no Air controls, and its fog shows in the preview',
+    deepEqual(phoneScene, sceneAtCopy) && phoneLayout.viewer && phoneLayout.airControls === 0 && phoneLayout.scrollWidth <= 390 && phoneFog?.mean > 2,
+    { ...phoneLayout, phoneFog },
+  );
+  await phone.close();
+  await ctx.close();
 }
 
 /** Runs one group of checks; an exception fails that group without skipping the others. */
@@ -1096,6 +1455,8 @@ async function main() {
     await section('link checks', () => linkChecks(browser, base, shared));
     await section('sculpt cap check', () => sculptCapCheck(browser, base));
     await section('layout checks', () => layoutChecks(browser, base));
+    await section('atmosphere checks', () => atmosphereChecks(browser, base));
+    await section('rack page checks', () => rackPageChecks(browser, base));
   } catch (e) {
     fatal = String(e.stack || e.message || e);
   } finally {

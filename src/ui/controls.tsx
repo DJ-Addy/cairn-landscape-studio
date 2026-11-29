@@ -1,6 +1,6 @@
 /**
  * Tactile building blocks: indicator beads, glossy gel buttons, recessed sliders,
- * the rocker switch, LCD readouts, keycaps and the engraved panel slab.
+ * the rocker switch, LCD readouts, keycaps, the engraved panel slab and its paged variant.
  */
 import {
   memo,
@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Icon, type IconName } from './icons';
+import { STACKED_QUERY, useMediaQuery } from './useMediaQuery';
 
 export type Tone = 'amber' | 'cyan';
 
@@ -217,10 +218,19 @@ export const Slider = memo(function Slider({
  * give the checked radio tabIndex 0 and the others -1, so Tab enters and leaves the group once.
  */
 export function onRadioGroupKeyDown(e: KeyboardEvent<HTMLElement>): void {
-  const radios = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'));
-  const i = radios.indexOf(document.activeElement as HTMLElement);
+  onRovingKeyDown(e, 'radio');
+}
+
+/** The same keys for a role="tablist" (WAI-ARIA tabs with automatic activation). */
+export function onTabListKeyDown(e: KeyboardEvent<HTMLElement>): void {
+  onRovingKeyDown(e, 'tab');
+}
+
+function onRovingKeyDown(e: KeyboardEvent<HTMLElement>, role: 'radio' | 'tab'): void {
+  const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>(`[role="${role}"]`));
+  const i = items.indexOf(document.activeElement as HTMLElement);
   if (i < 0 || e.altKey || e.ctrlKey || e.metaKey) return;
-  const n = radios.length;
+  const n = items.length;
   let next: number;
   if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (i + 1) % n;
   else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (i - 1 + n) % n;
@@ -228,8 +238,8 @@ export function onRadioGroupKeyDown(e: KeyboardEvent<HTMLElement>): void {
   else if (e.key === 'End') next = n - 1;
   else return;
   e.preventDefault();
-  radios[next].focus();
-  radios[next].click();
+  items[next].focus();
+  items[next].click();
 }
 
 export function Rocker({
@@ -307,5 +317,99 @@ export function Slab({
       </header>
       <div className="slab__body">{children}</div>
     </section>
+  );
+}
+
+/** One page of a paged slab: its position on the switch in the head, and its controls. */
+export interface SlabPage<T extends string> {
+  id: T;
+  /** One short word, engraved on the switch. */
+  label: string;
+  hint: string;
+  testId: string;
+  content: ReactNode;
+}
+
+/**
+ * A slab with more controls than its rack has room for. The racks never grow (decisions.md
+ * item 4), so a switch in the slab head picks which page fills the body. Every page shares one
+ * slot as tall as the tallest, so flipping the switch never moves the panels below it, and
+ * `children` stay in view under the pages whichever is showing.
+ *
+ * In the stacked editor (STACKED_QUERY), which scrolls, every page shows one after another and
+ * the switch is left out. The pages are then plain named groups, not tab panels: a screen
+ * reader must never meet tab panels whose tabs are not there.
+ */
+export function PagedSlab<T extends string>({
+  title,
+  icon,
+  pages,
+  page,
+  onPage,
+  children,
+  className,
+}: {
+  title: string;
+  icon: IconName;
+  pages: readonly SlabPage<T>[];
+  page: T;
+  onPage: (id: T) => void;
+  children?: ReactNode;
+  className?: string;
+}) {
+  const base = useId();
+  const stacked = useMediaQuery(STACKED_QUERY);
+  const tabId = (id: T) => `${base}tab-${id}`;
+  const pageId = (id: T) => `${base}page-${id}`;
+  const pager = stacked ? undefined : (
+    <div className="pager" role="tablist" aria-label={`${title} pages`} onKeyDown={onTabListKeyDown}>
+      {pages.map((p) => {
+        const active = p.id === page;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            role="tab"
+            id={tabId(p.id)}
+            aria-selected={active}
+            aria-controls={pageId(p.id)}
+            tabIndex={active ? 0 : -1}
+            className={active ? 'pager__tab is-active' : 'pager__tab'}
+            data-testid={p.testId}
+            data-hint={p.hint}
+            onClick={() => onPage(p.id)}
+          >
+            <span className="pager__led" aria-hidden="true" />
+            {p.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+  const classes = ['slab--paged', stacked ? 'slab--stacked' : '', className ?? ''].filter(Boolean).join(' ');
+  return (
+    <Slab title={title} icon={icon} aside={pager} className={classes}>
+      <div className={stacked ? 'pages pages--all' : 'pages'}>
+        {pages.map((p) =>
+          stacked ? (
+            <div key={p.id} role="group" aria-label={p.label} className="page" data-page={p.id}>
+              {p.content}
+            </div>
+          ) : (
+            <div
+              key={p.id}
+              role="tabpanel"
+              id={pageId(p.id)}
+              aria-labelledby={tabId(p.id)}
+              className={p.id === page ? 'page is-active' : 'page'}
+              data-page={p.id}
+            >
+              {p.content}
+            </div>
+          ),
+        )}
+      </div>
+      {children}
+    </Slab>
   );
 }

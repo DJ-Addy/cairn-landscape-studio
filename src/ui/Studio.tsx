@@ -210,6 +210,8 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
           onPreset={actions.onSkyPreset}
           onHaze={actions.onHaze}
           onHazeCommit={actions.onSliderCommit}
+          onAtmosphere={actions.onAtmosphere}
+          onAtmosphereCommit={actions.onSliderCommit}
         />
         <ViewPanel
           model={model.view}

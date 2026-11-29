@@ -58,6 +58,9 @@ vec3 waterNormal(vec2 xz, float dist) {
 
 const vec3 WATER_ABSORB = vec3(26.0, 8.0, 4.5); // per world unit
 
+// Length of a ray that leaves the scene, for the ground fog in front of the sky.
+const float SKY_T = 1e4;
+
 vec3 waterBody(float path, float shadow) {
   vec3 tint = mix(uWaterShallow, uWaterDeep, 1.0 - exp(-path * 7.0));
   return tint * (uAmbient * 0.7 + uLight * max(uSunDir.y, 0.0) * mix(0.08, 0.25, shadow));
@@ -181,33 +184,40 @@ vec3 renderScene(vec3 ro, vec3 rd, out float groundT) {
     vec3 trans = exp(-UNDER_EXT * tEnd);
     return base * trans + glow * (1.0 - trans);
   }
-  if (!onWater) {
-    return seeGround ? applyHaze(c0, ro, rd, tg) : sky;
+  // What the eye ray meets: the sky, the ground at tg, or the water surface at tw. A ray that
+  // ends in the sky gets only ground fog (skyColor carries its own haze), over a long segment.
+  bool eyeSky = !onWater && !seeGround;
+  vec3 col = eyeSky ? sky : c0;
+  float tEye = eyeSky ? SKY_T : tg;
+  if (onWater) {
+    // The reflection: terrain hazed over its path, or the sky behind the fog above the water.
+    vec3 refl = applyAtmosphere(tr > 0.0 ? c1 : sky, pw, r, tr > 0.0 ? tr : SKY_T, tr > 0.0 ? 1.0 : 0.0);
+    float path = max(tg - tw, 0.0);
+    // Light reaching the bed crossed the water too, so shallow crests do not glow.
+    float depth = max(wl - p0.y, 0.0);
+    vec3 trans = exp(-WATER_ABSORB * (path + depth / max(uSunDir.y, 0.25)));
+    vec3 below = c0 * trans + waterBody(path, wShadow) * (1.0 - trans);
+    col = mix(below, refl, fres);
+
+    float rl = max(dot(r, uSunDir), 0.0);
+    float glint = pow(rl, 1400.0) * 40.0 + pow(rl, 320.0) * 0.25;
+    col += uLight * glint * wShadow * (uMoon > 0.5 ? 0.03 : 1.0);
+
+    // Foam along the shoreline: where the water is shallow AND the shore is close, measured
+    // sideways (depth over the bed's slope). A flat bed just under the surface (low water over
+    // the plain) is shallow everywhere but has no shoreline, so it gets none.
+    if (onTerrain && depth < 0.0045) {
+      float slope = length(n0.xz) / max(n0.y, 1e-3);
+      float shoreDist = depth / max(slope, 1e-4);
+      float near = 1.0 - smoothstep(1.0, 3.0, tw);
+      float foamNoise = mix(0.5, vnoise(pw.xz * 85.0), near) * 0.6 + vnoise(pw.xz * 23.0) * 0.4;
+      float foam = (1.0 - smoothstep(0.0, 0.0045, depth)) * (1.0 - smoothstep(0.008, 0.02, shoreDist));
+      foam *= smoothstep(0.42, 0.7, foamNoise) * (1.0 - smoothstep(3.5, 7.0, tw));
+      col = mix(col, (uLight * max(uSunDir.y, 0.0) * wShadow + uAmbient) * 0.75, foam * 0.55);
+    }
+    tEye = tw;
   }
-
-  vec3 refl = tr > 0.0 ? applyHaze(c1, pw, r, tr) : sky;
-  float path = max(tg - tw, 0.0);
-  // Light reaching the bed crossed the water too, so shallow crests do not glow.
-  float depth = max(wl - p0.y, 0.0);
-  vec3 trans = exp(-WATER_ABSORB * (path + depth / max(uSunDir.y, 0.25)));
-  vec3 below = c0 * trans + waterBody(path, wShadow) * (1.0 - trans);
-  vec3 col = mix(below, refl, fres);
-
-  float rl = max(dot(r, uSunDir), 0.0);
-  float glint = pow(rl, 1400.0) * 40.0 + pow(rl, 320.0) * 0.25;
-  col += uLight * glint * wShadow * (uMoon > 0.5 ? 0.03 : 1.0);
-
-  // Foam along the shoreline: where the water is shallow AND the shore is close, measured
-  // sideways (depth over the bed's slope). A flat bed just under the surface (low water over
-  // the plain) is shallow everywhere but has no shoreline, so it gets none.
-  if (onTerrain && depth < 0.0045) {
-    float slope = length(n0.xz) / max(n0.y, 1e-3);
-    float shoreDist = depth / max(slope, 1e-4);
-    float near = 1.0 - smoothstep(1.0, 3.0, tw);
-    float foamNoise = mix(0.5, vnoise(pw.xz * 85.0), near) * 0.6 + vnoise(pw.xz * 23.0) * 0.4;
-    float foam = (1.0 - smoothstep(0.0, 0.0045, depth)) * (1.0 - smoothstep(0.008, 0.02, shoreDist));
-    foam *= smoothstep(0.42, 0.7, foamNoise) * (1.0 - smoothstep(3.5, 7.0, tw));
-    col = mix(col, (uLight * max(uSunDir.y, 0.0) * wShadow + uAmbient) * 0.75, foam * 0.55);
-  }
-  return applyHaze(col, ro, rd, tw);
+  // One atmosphere pass for the eye ray, whatever it met: every call is inlined, so the eye ray
+  // gets this one and the reflection the other.
+  return applyAtmosphere(col, ro, rd, tEye, eyeSky ? 0.0 : 1.0);
 }

@@ -4,6 +4,7 @@
  * final render can freeze a copy of it.
  */
 import { HEIGHT_SCALE } from '../scene/constants';
+import { DEFAULT_ATMOSPHERE } from '../scene/defaults';
 import { cameraBasis, DEG, sunDirection, type Vec3 } from '../scene/math';
 import type { BrushMode, Scene } from '../scene/types';
 import { MATERIALS } from '../materials/materials';
@@ -34,6 +35,8 @@ export interface SceneUniforms {
   cloud: [number, number, number, number];
   cloudLit: RGB;
   cloudShade: RGB;
+  /** uGroundFog: x = fog density (0 = none), y = top of the fog layer in world units. */
+  groundFog: [number, number];
   exposure: number;
 
   layerColor: Float32Array;
@@ -74,6 +77,56 @@ function cloudLitColor(sky: SkyPresetDef, el: number, day: number): RGB {
   return mixRgb(scaleRgb(sky.clouds.shade, day), lit, 0.12 + 0.88 * smooth(-5, 3, el));
 }
 
+/**
+ * Cloud cover at the top of the Clouds slider: a closed sheet for every preset, where only the
+ * deck's shading shows the cloud shapes. The shader's threshold (0.72 - 0.46 * cover in
+ * cloudLayer) is then 0.10, so with the presets' edge softness the deck is opaque wherever the
+ * fbm passes about 0.2, which is everywhere in the measured skies. A cover of 1 (threshold
+ * 0.26) left blue holes in about 4 % of the Clear sky, and 1.25 still a few, which did not
+ * read as overcast.
+ */
+export const OVERCAST_COVER = 1.35;
+
+/**
+ * The deck's cover for the Clouds slider (atmosphere spec R1): 0 clears the sky, 0.5 is the
+ * preset's own deck exactly, 1 is overcast for every preset. Piecewise linear, so the neutral
+ * value reproduces today's cover bit for bit.
+ */
+export function effectiveCloudCover(presetCover: number, coverage: number): number {
+  const c = Math.min(Math.max(coverage, 0), 1);
+  return c <= 0.5 ? presetCover * (c / 0.5) : presetCover + (OVERCAST_COVER - presetCover) * ((c - 0.5) / 0.5);
+}
+
+/**
+ * Projection scale of the deck for the Cloud height slider. The deck is a projection by ray
+ * direction (cloudLayer), so its height shows as the size of its features: a deck twice as
+ * high shows features half the angular size, i.e. twice the scale. 0.5 gives exactly 1, so
+ * the neutral value keeps the preset's scale; the range spans about 0.6x (low) to 1.6x (high).
+ */
+export function cloudAltitudeScale(altitude: number): number {
+  const a = Math.min(Math.max(altitude, 0), 1);
+  return Math.pow(2, 1.4 * (a - 0.5));
+}
+
+/** How much of the sun's direct light a fully closed deck takes off the land (0.9 of it per unit of sky closed). */
+const OVERCAST_DIRECT_LOSS = 0.9;
+/** How much brighter the sky light gets under it: a grey sheet is a big, even lamp. */
+const OVERCAST_SKY_GAIN = 0.5;
+
+/**
+ * The light under the deck as the Clouds slider closes it past the preset's own (atmosphere
+ * spec R1.7): `closed` is the share of the sky covered beyond the preset's deck, 0 at or below
+ * the neutral 0.5 (every preset keeps the light it was composed with, so old links render as
+ * before) and 1 - the preset's cover at 1. The direct sun (and the light it bounces off the
+ * ground) fades with it and the sky light grows, so cast shadows soften and glints dim as the
+ * sky closes: Clear at 100 % keeps 44 % of its sun, Storm, already overcast, 89 %.
+ */
+export function overcastLight(presetCover: number, coverage: number): { direct: number; sky: number } {
+  const c = Math.min(Math.max(coverage, 0), 1);
+  const closed = Math.max(0, (c - 0.5) / 0.5) * (1 - Math.min(Math.max(presetCover, 0), 1));
+  return { direct: 1 - OVERCAST_DIRECT_LOSS * closed, sky: 1 + OVERCAST_SKY_GAIN * closed };
+}
+
 export function buildSceneUniforms(scene: Scene): SceneUniforms {
   const basis = cameraBasis(scene.camera);
   const sky = SKY_PRESETS[scene.sky.preset] ?? SKY_PRESETS.clear;
@@ -87,10 +140,16 @@ export function buildSceneUniforms(scene: Scene): SceneUniforms {
   // Daylight presets darken towards twilight when the sun is dragged under the horizon.
   const day = sky.moon ? 1 : 0.22 + 0.78 * smooth(-4, 16, el);
 
-  const light = scaleRgb(mixRgb(sky.lightHigh, sky.lightLow, low), up);
+  // Clouds and ground fog (atmosphere spec). Old scenes and links are filled with the neutral
+  // DEFAULT_ATMOSPHERE by normalizeScene, which gives back the preset's own deck, its own light
+  // and no fog.
+  const atm = scene.sky.atmosphere ?? DEFAULT_ATMOSPHERE;
+  const shade = overcastLight(sky.clouds.cover, atm.clouds.coverage);
+
+  const light = scaleRgb(mixRgb(sky.lightHigh, sky.lightLow, low), up * shade.direct);
   const glow = scaleRgb(sky.glow, (1 + sky.lowGlow * low) * (sky.moon ? 1 : 0.35 + 0.65 * up));
-  const ambient = scaleRgb(sky.ambient, day);
-  const bounce = scaleRgb(sky.bounce, up * (sky.moon ? 1 : day));
+  const ambient = scaleRgb(sky.ambient, day * shade.sky);
+  const bounce = scaleRgb(sky.bounce, up * (sky.moon ? 1 : day) * shade.direct);
 
   const horizon = scaleRgb(sky.horizon, day);
   const hazeColor = scaleRgb(sky.hazeColor, day);
@@ -100,6 +159,11 @@ export function buildSceneUniforms(scene: Scene): SceneUniforms {
 
   const cosR = sky.discRadius > 0 ? Math.cos(sky.discRadius * DEG) : 2;
   const discScale = sky.moon ? 1 : up;
+
+  const cover = effectiveCloudCover(sky.clouds.cover, atm.clouds.coverage);
+  const cloudScale = sky.clouds.scale * cloudAltitudeScale(atm.clouds.altitude);
+  const fogDensity = Math.min(Math.max(atm.fog.density, 0), 1);
+  const fogTop = Math.min(Math.max(atm.fog.height, 0), 1) * HEIGHT_SCALE;
 
   const flat = (pick: (i: number) => number[]) => new Float32Array([0, 1, 2, 3].flatMap(pick));
 
@@ -123,9 +187,10 @@ export function buildSceneUniforms(scene: Scene): SceneUniforms {
     disc: [sky.disc[0] * discScale, sky.disc[1] * discScale, sky.disc[2] * discScale, cosR],
     moon: sky.moon ? 1 : 0,
     stars: sky.stars * (sky.moon ? 1 : 1 - smooth(-4, 3, el)),
-    cloud: [sky.clouds.cover, sky.clouds.softness, sky.clouds.scale, sky.clouds.stretch],
+    cloud: [cover, sky.clouds.softness, cloudScale, sky.clouds.stretch],
     cloudLit: cloudLitColor(sky, el, day),
     cloudShade: scaleRgb(sky.clouds.shade, day),
+    groundFog: [fogDensity, fogTop],
     exposure: sky.exposure,
 
     layerColor: flat((i) => mat.layers[i].color),
@@ -169,6 +234,7 @@ export function applySceneUniforms(p: Program, u: SceneUniforms): void {
   gl.uniform4fv(p.loc('uCloud'), u.cloud);
   v3('uCloudLit', u.cloudLit);
   v3('uCloudShade', u.cloudShade);
+  gl.uniform2fv(p.loc('uGroundFog'), u.groundFog);
   v1('uExposure', u.exposure);
 
   gl.uniform3fv(p.loc('uLayerColor'), u.layerColor);

@@ -1,3 +1,4 @@
+import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { HEIGHT_SCALE, HEIGHTMAP_SIZE } from '../scene/constants';
@@ -80,6 +81,6 @@ describe('pickTerrain', () => {
     for (const r of rays) pickTerrain(h, r.origin, r.dir); // warm up
     const t0 = performance.now();
     for (const r of rays) pickTerrain(h, r.origin, r.dir);
-    expect((performance.now() - t0) / rays.length).toBeLessThan(0.5);
+    expect((performance.now() - t0) / rays.length).toBeLessThan(timingLimit(0.5));
   });
 });

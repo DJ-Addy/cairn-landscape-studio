@@ -3,7 +3,7 @@
  * terrain or store modules: the app layer (src/app) maps those into these plain shapes,
  * and the dev gallery (ui-lab.html) feeds them mock data.
  */
-import type { MaterialId, SkyPresetId, SunState, TerrainPresetId } from '../scene/types';
+import type { AtmosphereState, MaterialId, SkyPresetId, SunState, TerrainPresetId } from '../scene/types';
 
 export type Tool = 'orbit' | 'raise' | 'lower' | 'smooth';
 export const TOOLS: readonly Tool[] = ['orbit', 'raise', 'lower', 'smooth'];
@@ -52,6 +52,14 @@ export interface SkyModel {
   haze: number;
   /** Camera yaw in degrees; the dome is drawn heading-up, as seen from the camera. */
   cameraYaw: number;
+  /** Clouds and ground fog (the Air page). */
+  atmosphere: AtmosphereState;
+}
+
+/** A change to some atmosphere values; each Air slider sends its own field. */
+export interface AtmospherePatch {
+  clouds?: Partial<AtmosphereState['clouds']>;
+  fog?: Partial<AtmosphereState['fog']>;
 }
 
 export interface MaterialModel {
@@ -143,10 +151,12 @@ export interface StudioActions {
   onSun(sun: SunState): void;
   /** The sun drag ended; lets the app close its coalesced history entry. */
   onSunCommit?(): void;
-  /** A slider gesture on a scene value (haze, water level) ended; closes its undo step. */
+  /** A slider gesture on a scene value (haze, clouds, fog, water level) ended; closes its undo step. */
   onSliderCommit?(): void;
   onSkyPreset(id: SkyPresetId): void;
   onHaze(haze: number): void;
+  /** An Air slider moved: clouds or fog. A whole drag is one undo step (onSliderCommit ends it). */
+  onAtmosphere(patch: AtmospherePatch): void;
   onMaterial(id: MaterialId): void;
   onWaterToggle(enabled: boolean): void;
   onWaterLevel(level: number): void;

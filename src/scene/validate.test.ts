@@ -1,8 +1,20 @@
+import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
-import { WATER_LEVEL_MAX, WATER_LEVEL_MIN } from './constants';
+import {
+  CLOUD_ALTITUDE_MAX,
+  CLOUD_ALTITUDE_MIN,
+  CLOUD_COVERAGE_MAX,
+  CLOUD_COVERAGE_MIN,
+  FOG_DENSITY_MAX,
+  FOG_DENSITY_MIN,
+  FOG_HEIGHT_MAX,
+  FOG_HEIGHT_MIN,
+  WATER_LEVEL_MAX,
+  WATER_LEVEL_MIN,
+} from './constants';
 import { buildHeightmap, generateBase, strokeWork } from '../terrain';
 import type { BrushMode, BrushStroke, Scene } from './types';
 import { MAX_STROKE_POINTS, MAX_STROKE_WORK, capStrokes, normalizeScene, scenesEqual } from './validate';
@@ -231,7 +243,7 @@ describe('normalizeScene', () => {
       terrain: { ...DEFAULT_SCENE.terrain, strokes: [{ ...stroke([1, 2]), color: 'red' }] },
     });
     expect(sceneProblems(s)).toEqual([]);
-    expect(Object.keys(s.sky).sort()).toEqual(['haze', 'preset', 'sun']);
+    expect(Object.keys(s.sky).sort()).toEqual(['atmosphere', 'haze', 'preset', 'sun']);
   });
 
   it(`caps total stroke points at ${MAX_STROKE_POINTS}, dropping the oldest strokes first`, () => {
@@ -295,7 +307,7 @@ describe('normalizeScene', () => {
     const t0 = performance.now();
     generateBase(99, 'peaks');
     console.info(`[scene] worst-case stroke replay: ${timings.join('; ')}; base terrain ${(performance.now() - t0).toFixed(0)} ms`);
-    expect(worst).toBeLessThan(400);
+    expect(worst).toBeLessThan(timingLimit(400));
   });
 
   it('survives hostile getters and proxies', () => {
@@ -318,6 +330,103 @@ describe('normalizeScene', () => {
     expect(normalizeScene(throwingGetter)).toEqual(DEFAULT_SCENE);
     expect(normalizeScene(proxy)).toEqual(DEFAULT_SCENE);
     expect(normalizeScene({ terrain: { strokes: [proxy] } })).toEqual(DEFAULT_SCENE);
+  });
+});
+
+/** Raw atmosphere input whose four fields may each be anything. */
+const anyAtmosphereField = fc.oneof(
+  fc.double(),
+  fc.double({ min: -2, max: 3, noNaN: true }),
+  fc.constantFrom(NaN, Infinity, -Infinity, -0, null, undefined, '0.5', true, [], {}),
+);
+const rawAtmosphere = fc.record(
+  {
+    clouds: fc.oneof(fc.record({ coverage: anyAtmosphereField, altitude: anyAtmosphereField }, { requiredKeys: [] }), anyAtmosphereField),
+    fog: fc.oneof(fc.record({ density: anyAtmosphereField, height: anyAtmosphereField }, { requiredKeys: [] }), anyAtmosphereField),
+  },
+  { requiredKeys: [] },
+);
+const ATM_FIELDS = [
+  ['clouds', 'coverage', CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX],
+  ['clouds', 'altitude', CLOUD_ALTITUDE_MIN, CLOUD_ALTITUDE_MAX],
+  ['fog', 'density', FOG_DENSITY_MIN, FOG_DENSITY_MAX],
+  ['fog', 'height', FOG_HEIGHT_MIN, FOG_HEIGHT_MAX],
+] as const;
+/** Reads one atmosphere field of a normalized scene, by group and name. */
+const atmField = (s: Scene, group: 'clouds' | 'fog', name: string): number =>
+  (s.sky.atmosphere[group] as Record<string, number>)[name];
+
+describe('normalizeScene: atmosphere', () => {
+  it('AtmNorm-fill: an older scene without an atmosphere gets the neutral default', () => {
+    expect(DEFAULT_SCENE.sky.atmosphere).toEqual(DEFAULT_ATMOSPHERE);
+    expect(DEFAULT_ATMOSPHERE).toEqual({ clouds: { coverage: 0.5, altitude: 0.5 }, fog: { density: 0, height: 0.3 } });
+    const { atmosphere: _dropped, ...oldSky } = DEFAULT_SCENE.sky;
+    expect(normalizeScene({ ...DEFAULT_SCENE, sky: oldSky }).sky.atmosphere).toEqual(DEFAULT_ATMOSPHERE);
+    expect(normalizeScene({ sky: { preset: 'storm' } }).sky.atmosphere).toEqual(DEFAULT_ATMOSPHERE);
+    expect(normalizeScene(undefined).sky.atmosphere).not.toBe(DEFAULT_ATMOSPHERE);
+  });
+
+  it('AtmNorm-fill: fills each missing or unreadable field from the default, keeping the others', () => {
+    const s = normalizeScene({ sky: { atmosphere: { clouds: { coverage: 0.8 }, fog: { height: 'high', density: 0.25 } } } });
+    expect(s.sky.atmosphere).toEqual({ clouds: { coverage: 0.8, altitude: 0.5 }, fog: { density: 0.25, height: 0.3 } });
+    expect(withField('sky.atmosphere', 'fog').sky.atmosphere).toEqual(DEFAULT_ATMOSPHERE);
+    expect(withField('sky.atmosphere.clouds', [0.9, 0.1]).sky.atmosphere.clouds).toEqual(DEFAULT_ATMOSPHERE.clouds);
+    expect(withField('sky.atmosphere.fog.density', NaN).sky.atmosphere.fog.density).toBe(0);
+    expect(withField('sky.atmosphere.fog.density', Infinity).sky.atmosphere.fog.density).toBe(0);
+    expect(withField('sky.atmosphere.clouds.altitude', null).sky.atmosphere.clouds.altitude).toBe(0.5);
+  });
+
+  it('AtmNorm-clamp: clamps each field into its range and snaps it to the 0.001 grid', () => {
+    expect(withField('sky.atmosphere.clouds.coverage', 1.7).sky.atmosphere.clouds.coverage).toBe(1);
+    expect(withField('sky.atmosphere.clouds.coverage', -3).sky.atmosphere.clouds.coverage).toBe(0);
+    expect(withField('sky.atmosphere.clouds.altitude', 0.12345).sky.atmosphere.clouds.altitude).toBe(0.123);
+    expect(withField('sky.atmosphere.fog.density', 9).sky.atmosphere.fog.density).toBe(1);
+    expect(withField('sky.atmosphere.fog.height', -0.0001).sky.atmosphere.fog.height).toBe(0);
+    expect(Object.is(withField('sky.atmosphere.fog.height', -0.0001).sky.atmosphere.fog.height, -0)).toBe(false);
+    fc.assert(
+      fc.property(rawAtmosphere, (atmosphere) => {
+        const s = normalizeScene({ ...DEFAULT_SCENE, sky: { ...DEFAULT_SCENE.sky, atmosphere } });
+        expect(sceneProblems(s)).toEqual([]);
+        for (const [group, name, lo, hi] of ATM_FIELDS) {
+          const raw = (atmosphere as Record<string, unknown>)[group];
+          const v: unknown = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>)[name] : undefined;
+          const got = atmField(s, group, name);
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            expect(got).toBeCloseTo(Math.min(hi, Math.max(lo, v)), 3);
+          } else {
+            expect(got).toBe((DEFAULT_ATMOSPHERE[group] as Record<string, number>)[name]);
+          }
+        }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('AtmNorm-idempotent: normalizing twice gives the same atmosphere as once', () => {
+    fc.assert(
+      fc.property(fc.oneof(rawAtmosphere, anyAtmosphereField), (atmosphere) => {
+        const once = normalizeScene({ sky: { atmosphere } });
+        expect(normalizeScene(once).sky.atmosphere).toEqual(once.sky.atmosphere);
+        expect(JSON.parse(JSON.stringify(once.sky.atmosphere))).toEqual(once.sky.atmosphere);
+      }),
+      { numRuns: 1000 },
+    );
+  });
+
+  it('AtmNorm-fill: never throws on hostile atmosphere input', () => {
+    const hostile = {
+      get clouds(): unknown {
+        throw new Error('boom');
+      },
+    };
+    expect(() => normalizeScene({ sky: { atmosphere: hostile } })).not.toThrow();
+    expect(normalizeScene({ sky: { atmosphere: hostile } })).toEqual(DEFAULT_SCENE);
+    fc.assert(
+      fc.property(fc.anything({ maxDepth: 3, withNullPrototype: true, withBoxedValues: true }), (atmosphere) => {
+        expect(sceneProblems(normalizeScene({ sky: { atmosphere } }))).toEqual([]);
+      }),
+      { numRuns: 500 },
+    );
   });
 });
 

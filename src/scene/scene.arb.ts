@@ -18,6 +18,14 @@ import {
   CAMERA_FOV_MIN,
   CAMERA_PITCH_MAX,
   CAMERA_PITCH_MIN,
+  CLOUD_ALTITUDE_MAX,
+  CLOUD_ALTITUDE_MIN,
+  CLOUD_COVERAGE_MAX,
+  CLOUD_COVERAGE_MIN,
+  FOG_DENSITY_MAX,
+  FOG_DENSITY_MIN,
+  FOG_HEIGHT_MAX,
+  FOG_HEIGHT_MIN,
   HAZE_MAX,
   HAZE_MIN,
   HEIGHTMAP_SIZE,
@@ -28,6 +36,7 @@ import {
 } from './constants';
 import { BRUSH_MODES, MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type Scene } from './types';
 import { strokeWork } from '../terrain/brush';
+import { DEFAULT_ATMOSPHERE } from './defaults';
 import { MAX_STROKE_POINTS, MAX_STROKE_WORK, normalizeScene } from './validate';
 
 /** Values of the wrong kind for any field. */
@@ -62,6 +71,18 @@ const rawStroke = fc.record(
   { requiredKeys: [] },
 );
 
+/** An atmosphere value: mostly near its range, sometimes far outside it or not finite. */
+const rawUnit = loose(fc.oneof(nearDouble(-0.5, 1.5), anyDouble));
+
+/** Wild atmosphere blocks: any sub-field missing, of the wrong type or out of range. */
+const rawAtmosphere = fc.record(
+  {
+    clouds: loose(fc.record({ coverage: rawUnit, altitude: rawUnit }, { requiredKeys: [] })),
+    fog: loose(fc.record({ density: rawUnit, height: rawUnit }, { requiredKeys: [] })),
+  },
+  { requiredKeys: [] },
+);
+
 /** Wild scenes: missing fields, wrong types, out-of-range values, malformed strokes. */
 export const arbRawScene: fc.Arbitrary<unknown> = fc.oneof(
   {
@@ -85,6 +106,7 @@ export const arbRawScene: fc.Arbitrary<unknown> = fc.oneof(
               preset: loose(fc.constantFrom(...SKY_PRESET_IDS, 'aurora')),
               sun: loose(fc.record({ azimuth: loose(fc.oneof(angle, anyDouble)), elevation: loose(anyDouble) }, { requiredKeys: [] })),
               haze: loose(fc.oneof(nearDouble(-1, 2), anyDouble)),
+              atmosphere: loose(rawAtmosphere),
             },
             { requiredKeys: [] },
           ),
@@ -116,6 +138,31 @@ const plausibleStroke = fc.record({
   points: fc.array(fc.integer({ min: -5, max: 260 }), { minLength: 1, maxLength: 64 }),
 });
 
+/** Values a slider can reach, plus a little either side of the range. */
+const plausibleUnit = nearDouble(-0.1, 1.1);
+
+/**
+ * Plausible atmospheres: absent (an older link), the neutral default (left out of the link),
+ * or set, with each field sometimes at its default so mixed blocks are covered too.
+ */
+const plausibleAtmosphere = fc.oneof(
+  { weight: 1, arbitrary: fc.constant(undefined) },
+  { weight: 1, arbitrary: fc.constant(DEFAULT_ATMOSPHERE) },
+  {
+    weight: 4,
+    arbitrary: fc.record({
+      clouds: fc.record({
+        coverage: fc.oneof(plausibleUnit, fc.constant(DEFAULT_ATMOSPHERE.clouds.coverage)),
+        altitude: fc.oneof(plausibleUnit, fc.constant(DEFAULT_ATMOSPHERE.clouds.altitude)),
+      }),
+      fog: fc.record({
+        density: fc.oneof(plausibleUnit, fc.constant(DEFAULT_ATMOSPHERE.fog.density)),
+        height: fc.oneof(plausibleUnit, fc.constant(DEFAULT_ATMOSPHERE.fog.height)),
+      }),
+    }),
+  },
+);
+
 /** Plausible raw scenes: every field present, mostly in range, some values just outside. */
 const plausibleRawScene = fc.record({
   v: fc.constant(1),
@@ -128,6 +175,7 @@ const plausibleRawScene = fc.record({
     preset: fc.constantFrom(...SKY_PRESET_IDS),
     sun: fc.record({ azimuth: angle, elevation: nearDouble(-10, 95) }),
     haze: nearDouble(-0.1, 1.1),
+    atmosphere: plausibleAtmosphere,
   }),
   material: fc.record({ id: fc.constantFrom(...MATERIAL_IDS) }),
   water: fc.record({ enabled: fc.boolean(), level: nearDouble(-0.1, 1.1) }),
@@ -184,6 +232,19 @@ export function sceneProblems(s: Scene): string[] {
   num(s.sky.sun.azimuth, 0, 359.9, 10, 'sun azimuth');
   num(s.sky.sun.elevation, SUN_ELEVATION_MIN, SUN_ELEVATION_MAX, 10, 'sun elevation');
   num(s.sky.haze, HAZE_MIN, HAZE_MAX, 1000, 'haze');
+  check(keys(s.sky) === 'atmosphere,haze,preset,sun', `sky keys ${keys(s.sky)}`);
+  const atm = s.sky.atmosphere;
+  if (typeof atm === 'object' && atm !== null) {
+    check(keys(atm) === 'clouds,fog', `atmosphere keys ${keys(atm)}`);
+    check(keys(atm.clouds ?? {}) === 'altitude,coverage', 'cloud keys');
+    check(keys(atm.fog ?? {}) === 'density,height', 'fog keys');
+    num(atm.clouds?.coverage, CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX, 1000, 'cloud coverage');
+    num(atm.clouds?.altitude, CLOUD_ALTITUDE_MIN, CLOUD_ALTITUDE_MAX, 1000, 'cloud altitude');
+    num(atm.fog?.density, FOG_DENSITY_MIN, FOG_DENSITY_MAX, 1000, 'fog density');
+    num(atm.fog?.height, FOG_HEIGHT_MIN, FOG_HEIGHT_MAX, 1000, 'fog height');
+  } else {
+    check(false, 'atmosphere missing');
+  }
   check(MATERIAL_IDS.includes(s.material.id), `material ${s.material.id}`);
   check(typeof s.water.enabled === 'boolean', 'water enabled');
   num(s.water.level, WATER_LEVEL_MIN, WATER_LEVEL_MAX, 1000, 'water level');

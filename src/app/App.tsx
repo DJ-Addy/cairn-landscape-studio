@@ -14,13 +14,22 @@ import { SKY_PRESETS } from '../sky/presets';
 import { randomSeed, TERRAIN_PRESETS } from '../terrain';
 import { copyText } from '../export/clipboard';
 import { Studio } from '../ui/Studio';
-import type { FrameRect, MaterialOption, PreviewScale, SkyPresetOption, StudioActions, StudioModel, Tool } from '../ui/types';
+import type {
+  AtmospherePatch,
+  FrameRect,
+  MaterialOption,
+  PreviewScale,
+  SkyPresetOption,
+  StudioActions,
+  StudioModel,
+  Tool,
+} from '../ui/types';
 import { NARROW_QUERY, useMediaQuery } from '../ui/useMediaQuery';
 import type { Engine } from './engine';
 import { loadPrefs, savePrefs } from './prefs';
 import { useShortcuts } from './shortcuts';
 import { PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withWaterSwitched } from './presetViews';
-import { suggestedSun } from './skySun';
+import { withAtmosphere, withSkyPreset } from './skySun';
 import { usePresetThumbnails } from './thumbnails';
 import { showToast, useToast } from './toasts';
 import { keepEyeAboveWater } from './waterGuard';
@@ -49,6 +58,15 @@ function undoKeepingView(): void {
 function redoKeepingView(): void {
   redo();
   updateScene(keepEyeAboveWater, { history: 'skip' });
+}
+
+/** One undo step per Air slider: a drag on Fog never merges with one on Clouds. */
+function atmosphereKey(patch: AtmospherePatch): string {
+  const fields = [
+    ...Object.keys(patch.clouds ?? {}).map((k) => `clouds.${k}`),
+    ...Object.keys(patch.fog ?? {}).map((k) => `fog.${k}`),
+  ];
+  return `atmosphere:${fields.join(',')}`;
 }
 
 /** Moves the engine's canvas into whichever layout is mounted, without recreating it. */
@@ -134,12 +152,11 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       // A drag or slider gesture ended: the next one is its own undo step, however soon it starts.
       onSunCommit: endCoalesce,
       onSliderCommit: endCoalesce,
-      onSkyPreset: (id) =>
-        updateScene((s) => ({
-          ...s,
-          sky: { preset: id, sun: suggestedSun(id, s.camera), haze: SKY_PRESETS[id].suggested.haze },
-        })),
+      // Colours, sun, haze, clouds and fog together: one undo step.
+      onSkyPreset: (id) => updateScene((s) => withSkyPreset(s, id)),
       onHaze: (haze) => updateScene((s) => ({ ...s, sky: { ...s.sky, haze } }), { coalesceKey: 'haze' }),
+      onAtmosphere: (patch) =>
+        updateScene((s) => ({ ...s, sky: withAtmosphere(s.sky, patch) }), { coalesceKey: atmosphereKey(patch) }),
       onMaterial: (id) => updateScene((s) => ({ ...s, material: { id } })),
       // Water that would cover the eye lifts the camera in the same update.
       onWaterToggle: (enabled) => updateScene((s) => keepEyeAboveWater(withWaterSwitched(s, enabled))),
@@ -207,7 +224,14 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     [tool, brushRadius, brushStrength],
   );
   const skyModel = useMemo(
-    () => ({ preset: sky.preset, presets: SKY_OPTIONS, sun: sky.sun, haze: sky.haze, cameraYaw: camera.yaw }),
+    () => ({
+      preset: sky.preset,
+      presets: SKY_OPTIONS,
+      sun: sky.sun,
+      haze: sky.haze,
+      cameraYaw: camera.yaw,
+      atmosphere: sky.atmosphere,
+    }),
     [sky, camera.yaw],
   );
   const materialModel = useMemo(() => ({ id: material.id, options: MATERIAL_OPTIONS }), [material.id]);

@@ -18,3 +18,9 @@ export function useMediaQuery(query: string): boolean {
  * narrow or zoomed: it keeps every edit control in the stacked editor (studio.css) instead.
  */
 export const NARROW_QUERY = '(pointer: coarse) and (max-width: 940px), (pointer: coarse) and (max-height: 500px)';
+
+/**
+ * The stacked editor: one scrolling column instead of three (the same media query as the
+ * stacked block in studio.css; keep the two in step). A paged slab shows all its pages there.
+ */
+export const STACKED_QUERY = '(max-width: 900px), (max-height: 540px)';

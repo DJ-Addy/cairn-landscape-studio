@@ -220,4 +220,14 @@ _Plan: record and cut the video, upload it, fill in the Devpost form, post on so
 The submission form asks for pre-existing code to be disclosed. Note here any code, docs or
 assets that were written outside Kiro or before the hackathon, and by what.
 
--
+- No code from before the hackathon is used. Everything in the repo was written from Nov 27,
+  2026 onward.
+- Claude Code (Anthropic's coding agent) wrote the first version of the application code, the
+  tests and scripts, and the first `.kiro` specs, steering, hooks and MCP config (Nov 27 and 28,
+  commits a745b83 and 49e9269). Kiro was then used for the sessions logged above.
+- Kiro CLI's monthly usage limit was reached on Nov 28 and resets on Dec 28, after the
+  deadline, so the parity features (atmosphere, primitive objects, sample gallery, terrain
+  shaping) were implemented by Claude Code from the specs Kiro wrote. [`KIRO_TOOLS.md`](KIRO_TOOLS.md)
+  maps every step to the Kiro feature that would run it and records what actually ran.
+- Fonts: Saira and Michroma (SIL Open Font License 1.1), bundled from the @fontsource npm
+  packages. No other third-party assets.

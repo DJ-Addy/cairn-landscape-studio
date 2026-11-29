@@ -29,6 +29,21 @@ export const HAZE_MIN = 0;
 export const HAZE_MAX = 1;
 
 /**
+ * Atmosphere slider ranges (sky.atmosphere, atmosphere spec R5.6). Cloud coverage is relative
+ * to the sky preset's own deck: 0 clear, 0.5 the preset's deck unchanged, 1 overcast. Cloud
+ * height is the deck's apparent height (0.5 unchanged). Fog density 0 means no ground fog;
+ * fog height is the top of the fog layer in heightmap units (world y = height * HEIGHT_SCALE).
+ */
+export const CLOUD_COVERAGE_MIN = 0;
+export const CLOUD_COVERAGE_MAX = 1;
+export const CLOUD_ALTITUDE_MIN = 0;
+export const CLOUD_ALTITUDE_MAX = 1;
+export const FOG_DENSITY_MIN = 0;
+export const FOG_DENSITY_MAX = 1;
+export const FOG_HEIGHT_MIN = 0;
+export const FOG_HEIGHT_MAX = 1;
+
+/**
  * Water level range, in heightmap units. The tile's border eases down to the ground plane at
  * height 0, so water at 0 would sit exactly on that plane and outline the tile as a square
  * moat; a level just above it keeps a clean shoreline. Above 0.8 only a few summits of the

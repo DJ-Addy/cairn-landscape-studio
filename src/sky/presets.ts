@@ -5,7 +5,7 @@
  * preset plus the scene's sun position and haze slider into shader uniforms (see
  * src/render/uniforms.ts); the UI only needs id, label, swatch and suggested.
  */
-import type { SkyPresetId, SunState } from '../scene/types';
+import type { AtmosphereState, SkyPresetId, SunState } from '../scene/types';
 import { cssColor, mixRgb, type RGB } from '../render/color';
 
 export interface SkyClouds {
@@ -32,9 +32,10 @@ export interface SkyPresetDef {
   /**
    * Applied by the UI when the user picks this preset. The azimuth is composed for the default
    * camera (DEFAULT_SCENE.camera.yaw); the app turns it with the current view so the light
-   * keeps the same place in the frame (see suggestedSun in src/app/skySun.ts).
+   * keeps the same place in the frame (see suggestedSun in src/app/skySun.ts). The atmosphere
+   * (clouds and ground fog) is applied with them, in the same undo step (withSkyPreset).
    */
-  suggested: { sun: SunState; haze: number };
+  suggested: { sun: SunState; haze: number; atmosphere: AtmosphereState };
   /**
    * The light is composed to sit inside the frame (the blood moon). When picked, its elevation
    * also drops as the camera tilts down, so the disc stays in view.
@@ -90,7 +91,12 @@ const SPECS: Record<SkyPresetId, SkySpec> = {
     id: 'clear',
     label: 'Clear',
     description: 'Deep blue zenith, a luminous horizon and a warm afternoon sun',
-    suggested: { sun: { azimuth: 170, elevation: 12 }, haze: 0.2 },
+    // The neutral atmosphere: Clear keeps its drifting deck, and picking it restores the opening shot.
+    suggested: {
+      sun: { azimuth: 170, elevation: 12 },
+      haze: 0.2,
+      atmosphere: { clouds: { coverage: 0.5, altitude: 0.5 }, fog: { density: 0, height: 0.3 } },
+    },
     zenith: [0.012, 0.062, 0.45],
     horizon: [0.24, 0.47, 0.95],
     falloff: 5.0,
@@ -122,7 +128,12 @@ const SPECS: Record<SkyPresetId, SkySpec> = {
     id: 'dusk',
     label: 'Dusk',
     description: 'Amber fading to violet, a low orange sun and long shadows',
-    suggested: { sun: { azimuth: 36, elevation: 5 }, haze: 0.45 },
+    // Its own streaky deck, a little lower, and a light mist settling in the valleys.
+    suggested: {
+      sun: { azimuth: 36, elevation: 5 },
+      haze: 0.45,
+      atmosphere: { clouds: { coverage: 0.5, altitude: 0.4 }, fog: { density: 0.2, height: 0.25 } },
+    },
     zenith: [0.025, 0.025, 0.11],
     horizon: [0.46, 0.2, 0.26],
     falloff: 3.4,
@@ -154,7 +165,12 @@ const SPECS: Record<SkyPresetId, SkySpec> = {
     id: 'storm',
     label: 'Storm',
     description: 'Heavy slate cloud, cold light breaking through and rolling haze',
-    suggested: { sun: { azimuth: 100, elevation: 38 }, haze: 0.45 },
+    // Near-total overcast on a low deck, with moderate fog in the valleys.
+    suggested: {
+      sun: { azimuth: 100, elevation: 38 },
+      haze: 0.45,
+      atmosphere: { clouds: { coverage: 0.9, altitude: 0.3 }, fog: { density: 0.4, height: 0.35 } },
+    },
     zenith: [0.04, 0.045, 0.06],
     horizon: [0.42, 0.43, 0.44],
     falloff: 3.0,
@@ -186,7 +202,12 @@ const SPECS: Record<SkyPresetId, SkySpec> = {
     id: 'bloodMoon',
     label: 'Blood Moon',
     description: 'A crimson night under a huge dim red moon and faint stars',
-    suggested: { sun: { azimuth: 285, elevation: 8 }, haze: 0.3 },
+    // Thin high cloud and still night air: no fog.
+    suggested: {
+      sun: { azimuth: 285, elevation: 8 },
+      haze: 0.3,
+      atmosphere: { clouds: { coverage: 0.3, altitude: 0.6 }, fog: { density: 0, height: 0.3 } },
+    },
     framed: true,
     zenith: [0.0016, 0.0006, 0.0018],
     horizon: [0.045, 0.006, 0.006],

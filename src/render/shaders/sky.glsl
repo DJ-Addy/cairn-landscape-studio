@@ -17,8 +17,42 @@ float hazeAmount(vec3 ro, vec3 rd, float t) {
   return 1.0 - exp(-pow(max(optical, 0.0), 1.6));
 }
 
-vec3 applyHaze(vec3 col, vec3 ro, vec3 rd, float t) {
-  return mix(col, hazeColorAlong(rd), hazeAmount(ro, rd, t));
+// Ground fog (atmosphere spec): a layer of even density up to uGroundFog.y that thins out
+// quickly above it, so valleys and the lake fill while the peaks stand clear. Within 0.1 world
+// units above the top the density falls under 5 % (exp(-30 * 0.1)).
+const float FOG_DECAY = 30.0;
+// Extinction per world unit inside the layer at density 1 (the terrain tile is 2 units wide).
+const float FOG_EXTINCTION = 6.0;
+// Fog never hides what lies behind it completely: it reads as air, not as a wall.
+const float FOG_MAX_OPACITY = 0.85;
+
+// Height integral of the fog profile, measured from the layer top: (y - top) inside the
+// layer, (1 - exp(-FOG_DECAY (y - top))) / FOG_DECAY above it. Branch-free on purpose: the
+// D3D compiler behind WebGL on Windows inlines every call, and flow control costs it time.
+float fogColumn(float y) {
+  float d = y - uGroundFog.y;
+  return min(d, 0.0) + (1.0 - exp(-FOG_DECAY * max(d, 0.0))) * (1.0 / FOG_DECAY);
+}
+
+// Fraction of the light along the segment ro + rd * [0, t] lost to ground fog: the exact
+// integral of the profile along the ray, or for a nearly level segment (where that difference
+// loses its precision) the density at its middle times its length. Exactly 0 at density 0.
+float groundFog(vec3 ro, vec3 rd, float t) {
+  float y1 = ro.y + rd.y * t;
+  float level = exp(-FOG_DECAY * max(0.5 * (ro.y + y1) - uGroundFog.y, 0.0)) * t;
+  float optical = abs(y1 - ro.y) > 1e-4 ? (fogColumn(y1) - fogColumn(ro.y)) / rd.y : level;
+  return min(1.0 - exp(-max(optical * uGroundFog.x * FOG_EXTINCTION, 0.0)), FOG_MAX_OPACITY);
+}
+
+// The atmosphere along a segment: ground fog, then aerial haze weighted by `haze` (0 for a ray
+// that ends in the sky, which skyColor has already hazed). Both take the haze colour, so they
+// read as one air. It is the only place either is applied: renderScene calls it once for the
+// eye ray, whatever it met (terrain, the water surface, the sky), and once for the reflection,
+// so anything added to the scene later (objects) gets fog and haze by passing through here too.
+vec3 applyAtmosphere(vec3 col, vec3 ro, vec3 rd, float t, float haze) {
+  vec3 air = hazeColorAlong(rd);
+  col = mix(col, air, groundFog(ro, rd, t));
+  return mix(col, air, hazeAmount(ro, rd, t) * haze);
 }
 
 // Cloud deck projected on a plane high above: rgb colour, a coverage.

@@ -3,6 +3,9 @@
  *
  * Hash options, e.g. render-test.html#sky=dusk&mat=sandstone&water=1&level=0.25:
  *   sky, mat, preset, seed, water=0|1, level, haze, az, el, yaw, pitch, dist, fov, scale
+ *   cover, cloudh, fog, fogh  the atmosphere: cloud coverage and height, fog density and height,
+ *                             each 0..1 (defaults 0.5, 0.5, 0, 0.3: the preset's own deck, no fog)
+ *   atm=<sky id>              the atmosphere that sky preset suggests (cover etc. still override)
  *   brush=u,v,radius,mode     draw the brush cursor
  *   final                     run a final render (w, h, samples, budget ms; default 640 x 360) and show it
  *   snap=<ms>                 with final: report ready mid-render, for screenshots of the reveal
@@ -16,6 +19,7 @@
  * Sets window.__cairn = { ready: true, stats } when done, or { error }.
  */
 import { DEFAULT_SCENE } from '../scene/defaults';
+import { normalizeScene } from '../scene/validate';
 import { MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type BrushMode, type Scene } from '../scene/types';
 import { buildHeightmap } from '../terrain';
 import { CairnRenderer, type RenderProgress } from './renderer';
@@ -42,6 +46,18 @@ function pick<T extends string>(o: URLSearchParams, key: string, ids: readonly T
   return v !== null && (ids as readonly string[]).includes(v) ? (v as T) : fallback;
 }
 
+/** The atmosphere from the hash: atm=<sky id> starts from that preset's suggestion. */
+function atmosphereFrom(o: URLSearchParams): Scene['sky']['atmosphere'] {
+  const base = SKY_PRESETS[pick(o, 'atm', SKY_PRESET_IDS, 'clear')].suggested.atmosphere;
+  const start = o.has('atm') ? base : DEFAULT_SCENE.sky.atmosphere;
+  const raw = {
+    clouds: { coverage: num(o, 'cover', start.clouds.coverage), altitude: num(o, 'cloudh', start.clouds.altitude) },
+    fog: { density: num(o, 'fog', start.fog.density), height: num(o, 'fogh', start.fog.height) },
+  };
+  // Clamped and snapped like a link, without touching the other hash options.
+  return normalizeScene({ sky: { atmosphere: raw } }).sky.atmosphere;
+}
+
 function sceneFrom(o: URLSearchParams): Scene {
   const d = DEFAULT_SCENE;
   return {
@@ -55,6 +71,7 @@ function sceneFrom(o: URLSearchParams): Scene {
       preset: pick(o, 'sky', SKY_PRESET_IDS, d.sky.preset),
       sun: { azimuth: num(o, 'az', d.sky.sun.azimuth), elevation: num(o, 'el', d.sky.sun.elevation) },
       haze: num(o, 'haze', d.sky.haze),
+      atmosphere: atmosphereFrom(o),
     },
     material: { id: pick(o, 'mat', MATERIAL_IDS, d.material.id) },
     water: { enabled: o.has('water') ? o.get('water') !== '0' : d.water.enabled, level: num(o, 'level', d.water.level) },

@@ -121,9 +121,22 @@ The app shell is the studio itself: one dark, tactile workspace in the spirit of
 
 Spec: [requirements](.kiro/specs/app-shell/requirements.md) · [design](.kiro/specs/app-shell/design.md) · [tasks](.kiro/specs/app-shell/tasks.md)
 
+### Atmosphere
+
+The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a user-controllable cloud deck and low-lying ground fog that pools in valleys. Both effects run in the same shared fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (until now fixed per-preset data with no user controls) and adds ground fog as a companion effect.
+
+- Cloud deck controls
+- Ground fog controls
+- Atmosphere controls in the Sky & Light panel
+- Sky presets suggest atmosphere values
+- Scene model extension and normalization
+- Shader integration within GPU budget
+- Atmosphere state travels with the scene
+
+Spec: [requirements](.kiro/specs/atmosphere/requirements.md) · [design](.kiro/specs/atmosphere/design.md) · [tasks](.kiro/specs/atmosphere/tasks.md)
+
 ### Planned (specced, not built yet)
 
-- **Atmosphere**: [requirements](.kiro/specs/atmosphere/requirements.md) · [design](.kiro/specs/atmosphere/design.md) · [tasks](.kiro/specs/atmosphere/tasks.md)
 - **Primitive objects**: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/specs/objects/design.md) · [tasks](.kiro/specs/objects/tasks.md)
 - **Sample gallery**: [requirements](.kiro/specs/sample-gallery/requirements.md) · [design](.kiro/specs/sample-gallery/design.md) · [tasks](.kiro/specs/sample-gallery/tasks.md)
 - **Terrain shaping**: [requirements](.kiro/specs/terrain-shaping/requirements.md) · [design](.kiro/specs/terrain-shaping/design.md) · [tasks](.kiro/specs/terrain-shaping/tasks.md)
@@ -220,8 +233,11 @@ page and at phone size, and cancelling a render. It then checks the details: the
 exactly on the preview's frame guides, undo leaves the camera alone and splits separate sun
 drags, the water Level slider is sound at both ends (no tile-border moat, the camera stays
 above the water), Dunes brings its own look in one undo step, damaged and decorated links,
-the share link's sculpt cap, and the layouts (a phone on its side, a short laptop window, a
-narrow desktop window): 61 checks in all. It prints a JSON summary and exits non-zero on any
+the share link's sculpt cap, the layouts (a phone on its side, a short laptop window, a
+narrow desktop window), and the atmosphere (the Sky & light Sun and Air pages, fog and clouds
+changing the preview, one undo step per slider drag, a fogged link on the desktop and the phone,
+and both pages fitting the rack at six laptop sizes with their titles on one line, as tabs on
+the desktop and named groups for screen readers in the stacked editor): 77 checks in all. It prints a JSON summary and exits non-zero on any
 failure; add `--shots` to save screenshots to `shots/`.
 Both scripts use the Chrome or Edge already installed on the machine.
 
