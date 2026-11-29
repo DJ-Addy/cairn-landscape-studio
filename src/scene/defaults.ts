@@ -8,7 +8,7 @@
  * already be normalized (in range, on the quantization grid; see validate.ts), which
  * validate.test.ts checks.
  */
-import { SCENE_VERSION, type AtmosphereState, type Scene } from './types';
+import { SCENE_VERSION, type AtmosphereState, type Scene, type SceneObject } from './types';
 
 function deepFreeze<T>(value: T): T {
   if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
@@ -29,6 +29,20 @@ export const DEFAULT_ATMOSPHERE: AtmosphereState = deepFreeze({
 });
 
 /**
+ * What Add places, and the per-field fallback when a link holds an unreadable object: a small
+ * polished-stone sphere resting on the ground (objects spec). On the link grid.
+ */
+export const DEFAULT_OBJECT: SceneObject = deepFreeze({
+  kind: 'sphere',
+  material: 'polishedStone',
+  u: 0.5,
+  v: 0.5,
+  lift: 0,
+  size: 0.08,
+  yaw: 0,
+});
+
+/**
  * Frozen so that an accidental in-place mutation (forbidden for every Scene, see types.ts)
  * fails loudly instead of silently changing the defaults for the whole session.
  */
@@ -39,4 +53,5 @@ export const DEFAULT_SCENE: Scene = deepFreeze({
   material: { id: 'alpine' },
   water: { enabled: true, level: 0.2 },
   camera: { yaw: 120, pitch: 7, distance: 2.2, fov: 42 },
+  objects: [],
 });

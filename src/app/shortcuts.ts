@@ -1,9 +1,10 @@
 /**
- * Global keyboard shortcuts: R render, Esc cancel or leave the render, 1-4 tools,
- * [ and ] brush size, Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z and Ctrl+Y redo.
+ * Global keyboard shortcuts: R render, Esc (the link fallback, then the render, then the object
+ * selection), 1-4 tools, [ and ] brush size, Delete or Backspace the selected object,
+ * Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z and Ctrl+Y redo.
  */
 import { useEffect, useRef } from 'react';
-import { TOOLS, type Tool } from '../ui/types';
+import { TOOLS, type RenderStatus, type Tool } from '../ui/types';
 
 export interface ShortcutHandlers {
   render(): void;
@@ -12,6 +13,22 @@ export interface ShortcutHandlers {
   brushSize(delta: number): void;
   undo(): void;
   redo(): void;
+  /** Delete or Backspace: remove the selected object (the app acts only on the Objects page with a selection). */
+  deleteObject(): void;
+}
+
+/** What Escape closes: the first of these that is open (objects spec R9.2, decisions.md item 7). */
+export type EscapeTarget = 'linkFallback' | 'render' | 'selection';
+
+export function escapeTarget(state: {
+  linkFallback: boolean;
+  renderPhase: RenderStatus['phase'];
+  selection: number | null;
+}): EscapeTarget | null {
+  if (state.linkFallback) return 'linkFallback';
+  if (state.renderPhase !== 'idle') return 'render';
+  if (state.selection !== null) return 'selection';
+  return null;
 }
 
 /** The keys a focused, closed <select> uses itself: moving through options and typing to jump to one. */
@@ -52,7 +69,8 @@ export type ShortcutAction =
   | { kind: 'escape' }
   | { kind: 'render' }
   | { kind: 'tool'; tool: Tool }
-  | { kind: 'brushSize'; delta: number };
+  | { kind: 'brushSize'; delta: number }
+  | { kind: 'deleteObject' };
 
 export function shortcutFor(
   e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat'> & Partial<Pick<KeyboardEvent, 'getModifierState'>>,
@@ -76,6 +94,9 @@ export function shortcutFor(
   if (key === 'r') return { kind: 'render' };
   if (!editing) return null;
   if (key >= '1' && key <= '4' && key.length === 1) return { kind: 'tool', tool: TOOLS[Number(key) - 1] };
+  // Delete on a PC, Backspace on a Mac keyboard; a held key never deletes a second object, and
+  // with Shift (Shift+Delete is Cut on Windows) neither deletes anything.
+  if ((key === 'Delete' || key === 'Backspace') && !e.shiftKey) return { kind: 'deleteObject' };
   return null;
 }
 
@@ -108,6 +129,9 @@ export function useShortcuts(handlers: ShortcutHandlers, editing: boolean): void
           break;
         case 'brushSize':
           h.brushSize(action.delta);
+          break;
+        case 'deleteObject':
+          h.deleteObject();
           break;
       }
     };

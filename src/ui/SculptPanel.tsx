@@ -34,13 +34,19 @@ interface Props {
   onTool: (tool: Tool) => void;
   onRadius: (radius: number) => void;
   onStrength: (strength: number) => void;
+  id?: string;
+  /** Kept in the layout but not shown (the Objects page is showing). */
+  hidden?: boolean;
 }
 
-export const SculptPanel = memo(function SculptPanel({ model, strokeCount, onTool, onRadius, onStrength }: Props) {
+export const SculptPanel = memo(function SculptPanel({ model, strokeCount, onTool, onRadius, onStrength, id, hidden }: Props) {
   return (
     <Slab
       title="Sculpt"
       icon="sculpt"
+      className="slab--sculpt"
+      id={id}
+      hidden={hidden}
       aside={
         strokeCount > 0 ? (
           <span className="slab__note">

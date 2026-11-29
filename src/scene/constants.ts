@@ -57,6 +57,24 @@ export const BRUSH_RADIUS_MAX = 48;
 export const BRUSH_STRENGTH_MIN = 0.01;
 export const BRUSH_STRENGTH_MAX = 1;
 
+/**
+ * Primitive objects (objects spec): at most OBJECT_COUNT_MAX per scene; size is the object's
+ * scale in world units (a sphere's radius), lift the world height added to the terrain under
+ * it (a negative lift sinks it in).
+ */
+export const OBJECT_COUNT_MAX = 12;
+export const OBJECT_SIZE_MIN = 0.02;
+export const OBJECT_SIZE_MAX = 0.4;
+export const OBJECT_LIFT_MIN = -0.1;
+export const OBJECT_LIFT_MAX = 0.5;
+
+/**
+ * Width of the tile's edge fade in world units: the last few texels ease down to the ground
+ * plane. Injected into the shader as EDGE_FADE (terrainH) and used by terrainHeightAt in
+ * src/objects/sdf.ts, so objects seat on exactly the surface the shader draws.
+ */
+export const TERRAIN_EDGE_FADE = 0.035;
+
 /** Final render defaults (PRD: 1280 x 720 in under 20 s). */
 export const FINAL_RENDER_WIDTH = 1280;
 export const FINAL_RENDER_HEIGHT = 720;

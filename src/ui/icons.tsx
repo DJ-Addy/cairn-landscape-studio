@@ -205,6 +205,86 @@ const GLYPHS = {
       <path d="M10 12.2l3.6-4.6" />
     </>
   ),
+  // Objects: a ball and a block standing on the land.
+  objects: (
+    <>
+      <path d="M1.8 17.4h16.4" />
+      <circle cx="6.4" cy="12.6" r="3.9" />
+      <path d="M11.4 17.4V8.6l3.2-2.2 3.4 2.2v8.8" />
+      <path d="M11.4 8.6h6.6" />
+    </>
+  ),
+  // The six kinds: each drawn standing on a short ground line, as Add will place it.
+  shapeSphere: (
+    <>
+      <path d="M3 17.6h14" />
+      <circle cx="10" cy="10.4" r="6.2" />
+      <path d="M6.6 8.4a3.9 3.9 0 0 1 2.6-2.2" />
+    </>
+  ),
+  shapeCube: (
+    <>
+      <path d="M10 2.8 16.4 6.3v7.3L10 17.2 3.6 13.6V6.3z" />
+      <path d="M3.6 6.3 10 9.9l6.4-3.6M10 9.9v7.3" />
+    </>
+  ),
+  shapeCylinder: (
+    <>
+      <ellipse cx="10" cy="5.2" rx="5.8" ry="2.2" />
+      <path d="M4.2 5.2v9.6a5.8 2.2 0 0 0 11.6 0V5.2" />
+    </>
+  ),
+  shapeCone: (
+    <>
+      <path d="M10 2.6 4.1 14.6M10 2.6l5.9 12" />
+      <path d="M4.1 14.6a5.9 2.2 0 0 0 11.8 0" />
+      <path d="M4.1 14.6a5.9 2.2 0 0 1 11.8 0" strokeOpacity="0.45" />
+    </>
+  ),
+  shapeRing: (
+    <>
+      <path d="M3 17.6h14" />
+      <circle cx="10" cy="9.8" r="6.4" />
+      <circle cx="10" cy="9.8" r="3.2" />
+    </>
+  ),
+  shapeCairn: (
+    <>
+      <path d="M2.6 17.6h14.8" />
+      <ellipse cx="10" cy="14.6" rx="6.2" ry="2.4" />
+      <ellipse cx="9.3" cy="9.7" rx="4.4" ry="2.2" />
+      <ellipse cx="10.3" cy="5.3" rx="2.8" ry="1.8" />
+    </>
+  ),
+  duplicate: (
+    <>
+      <rect x="7.4" y="7.4" width="9.4" height="9.4" rx="1.8" />
+      <path d="M12.6 4.8v-.4a1.4 1.4 0 0 0-1.4-1.4H4.4A1.4 1.4 0 0 0 3 4.4v6.8a1.4 1.4 0 0 0 1.4 1.4h.4" />
+      <path d="M12.1 10v4.2M10 12.1h4.2" />
+    </>
+  ),
+  remove: (
+    <>
+      <path d="M3.4 5.4h13.2" />
+      <path d="M7.8 5.4V3.4h4.4v2" />
+      <path d="M5.2 5.4l.9 11.4h7.8l.9-11.4" />
+      <path d="M8.4 8.6v5.4M11.6 8.6v5.4" />
+    </>
+  ),
+  lift: (
+    <>
+      <path d="M2.4 17.4h15.2" />
+      <circle cx="10" cy="7.4" r="3.4" />
+      <path d="M10 13.2v2.6M8.4 14.6 10 13l1.6 1.6" />
+    </>
+  ),
+  turn: (
+    <>
+      <path d="M16.4 10a6.4 6.4 0 1 1-2.2-4.8" />
+      <path d="M14.6 2.2v3.4h-3.4" />
+      <circle cx="10" cy="10" r="1.4" fill="currentColor" stroke="none" />
+    </>
+  ),
 } satisfies Record<string, ReactElement>;
 
 export type IconName = keyof typeof GLYPHS;

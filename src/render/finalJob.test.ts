@@ -112,15 +112,18 @@ interface RunOptions {
   hide?: { at: number; ms: number; every?: number; visibility?: ReturnType<typeof fakeDocument> };
   /** The browser holds each frame until the GPU has finished the work already submitted. */
   gpuBound?: boolean;
+  /** The scene program is still compiling for this long after the job starts (finalProgram is null). */
+  compileMs?: number;
 }
 
-function runJob(raysPerMs: number, timeBudgetMs: number, { hide, gpuBound }: RunOptions = {}): Run {
+function runJob(raysPerMs: number, timeBudgetMs: number, { hide, gpuBound, compileMs = 0 }: RunOptions = {}): Run {
   sim.raysPerMs = raysPerMs;
   const gl = fakeGl();
   let result: RenderResult | null | undefined;
+  const started = sim.now;
   const host: JobHost = {
     gl,
-    finalProgram: () => fakeProgram(gl, true),
+    finalProgram: () => (sim.now - started >= compileMs ? fakeProgram(gl, true) : null),
     blocksProgram: fakeProgram(gl, false),
     compositeProgram: fakeProgram(gl, false),
     vao: {} as WebGLVertexArrayObject,
@@ -317,6 +320,26 @@ describe('FinalJob scheduling', () => {
     const run = runJob(RAYS / 15, 18_000, { hide: { at: 2500, ms: 16_000, every: 1000 } });
     expect(run.result!.samples).toBe(32);
     expect(run.result!.elapsedMs).toBeLessThan(10_000);
+    expectMonotonic(run.progress);
+  });
+
+  it('a program still compiling: the job shows the preparing stage with the clock running, and the wait costs no samples', () => {
+    // A slow GPU (0.9 s a sample, so the 18 s budget binds) waiting 8 s for its program, as a
+    // first render with objects does on a cold shader cache.
+    const base = runJob(RAYS / 900, 18_000);
+    const run = runJob(RAYS / 900, 18_000, { compileMs: 8000 });
+    const preparing = run.progress.filter((p) => p.stage === 'preparing');
+    expect(preparing.length).toBeGreaterThan(100);
+    expect(preparing[0].elapsedMs).toBeLessThan(100);
+    expect(preparing[preparing.length - 1].elapsedMs).toBeGreaterThan(7800);
+    for (const p of preparing) expect(p.progress).toBe(0);
+    // The budget clock starts with the program: the same samples as without the wait...
+    expect(Math.abs(run.result!.samples - base.result!.samples)).toBeLessThanOrEqual(1);
+    // ...and elapsedMs is what the user waited, the compile included.
+    expect(run.result!.prepareMs).toBeGreaterThan(7900);
+    expect(run.result!.prepareMs).toBeLessThan(8100);
+    expect(Math.abs(run.result!.elapsedMs - run.result!.prepareMs - base.result!.elapsedMs)).toBeLessThan(200);
+    expect(base.result!.prepareMs).toBeLessThan(50);
     expectMonotonic(run.progress);
   });
 

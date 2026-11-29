@@ -105,15 +105,19 @@ export function base64UrlToBytes(text: string): Uint8Array | null {
  * The JSON a link carries: the normalized scene with every newer block left out while it holds
  * its default, so a scene that does not use a newer feature keeps exactly the link it had
  * before that feature existed (and the frozen dictionary keeps it short). normalizeScene fills
- * the blocks back in on decode, so the round trip is still exact (P1). Later blocks (objects,
- * terrain shape) follow the same rule here.
+ * the blocks back in on decode, so the round trip is still exact (P1 and P5). Today that is
+ * sky.atmosphere at DEFAULT_ATMOSPHERE and an empty objects list; a later block (terrain shape)
+ * follows the same rule here.
  */
 function linkJson(scene: Scene): string {
   const s = normalizeScene(scene);
-  if (!isDefaultAtmosphere(s.sky.atmosphere)) return JSON.stringify(s);
-  // Key order is kept (preset, sun, haze), so the bytes match the pre-atmosphere format.
+  // Key order is kept everywhere (preset, sun, haze; ... camera), so a scene that holds every
+  // newer block at its default gives exactly the bytes of the first link format.
+  const { objects, ...rest } = s;
+  const withObjects = objects.length > 0 ? s : rest;
+  if (!isDefaultAtmosphere(s.sky.atmosphere)) return JSON.stringify(withObjects);
   const { atmosphere: _default, ...sky } = s.sky;
-  return JSON.stringify({ ...s, sky });
+  return JSON.stringify({ ...withObjects, sky });
 }
 
 /** Encodes a scene (normalized first) as a compact URL-safe string. */

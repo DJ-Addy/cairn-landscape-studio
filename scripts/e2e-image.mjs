@@ -131,6 +131,39 @@ export function imageDiff(a, b, rows = [0, 1]) {
   return { mean: Math.round((sum / (3 * n)) * 100) / 100, changed: Math.round((changed / n) * 1000) / 1000 };
 }
 
+/**
+ * Exact difference of two same-sized frames, optionally inside a box { x, y, w, h }: the largest
+ * difference of any channel (0-255), the mean absolute luminance difference, and how many pixels
+ * differ at all. Every pixel is compared (no sampling), so a change to one pixel shows. Used to
+ * check that a renderer change leaves a frame as it was (max <= 1) and that objects changed it.
+ * Returns null when the frames cannot be compared.
+ */
+export function diffStats(a, b, box = null) {
+  if (!a?.pixels || !b?.pixels || a.width !== b.width || a.height !== b.height) return null;
+  const x0 = box ? Math.max(0, Math.round(box.x)) : 0;
+  const y0 = box ? Math.max(0, Math.round(box.y)) : 0;
+  const x1 = box ? Math.min(a.width, Math.round(box.x + box.w)) : a.width;
+  const y1 = box ? Math.min(a.height, Math.round(box.y + box.h)) : a.height;
+  const lum = (p, i) => 0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2];
+  let max = 0;
+  let lumSum = 0;
+  let differ = 0;
+  let n = 0;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const ia = (y * a.width + x) * a.channels;
+      const ib = (y * b.width + x) * b.channels;
+      let d = 0;
+      for (let c = 0; c < 3; c++) d = Math.max(d, Math.abs(a.pixels[ia + c] - b.pixels[ib + c]));
+      if (d > 0) differ++;
+      if (d > max) max = d;
+      lumSum += Math.abs(lum(a.pixels, ia) - lum(b.pixels, ib));
+      n++;
+    }
+  }
+  return { max, meanLum: n ? Math.round((lumSum / n) * 1000) / 1000 : 0, differ, pixels: n };
+}
+
 /** The renderer's letterbox backdrop (src/render/renderer.ts BACKDROP) as 8-bit sRGB. */
 export const BACKDROP_RGB = [16, 17, 19];
 

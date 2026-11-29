@@ -11,7 +11,7 @@ interface Props {
 export const MaterialPanel = memo(function MaterialPanel({ model, onMaterial }: Props) {
   const current = model.options.find((m) => m.id === model.id);
   return (
-    <Slab title="Material" icon="sphere" aside={<span className="slab__note">{current?.label}</span>}>
+    <Slab title="Material" icon="sphere" aside={<span className="slab__note">{current?.label}</span>} className="slab--material">
       <div className="spheres" role="radiogroup" aria-label="Terrain material" onKeyDown={onRadioGroupKeyDown}>
         {model.options.map((m) => {
           const active = m.id === model.id;

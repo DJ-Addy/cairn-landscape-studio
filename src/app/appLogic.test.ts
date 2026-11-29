@@ -11,8 +11,9 @@ import {
 import { DEFAULT_SCENE } from '../scene/defaults';
 import { TERRAIN_PRESET_IDS } from '../scene/types';
 import { normalizeScene } from '../scene/validate';
-import { PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withWaterSwitched } from './presetViews';
-import { shortcutFor } from './shortcuts';
+import { BENCH_OBJECTS } from '../objects/benchScenes';
+import { PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
+import { escapeTarget, shortcutFor } from './shortcuts';
 import { eyeAboveWater, eyeHeight, keepEyeAboveWater, minEyeHeight } from './waterGuard';
 
 const key = (k: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat', boolean>> = {}, altGraph = false) => ({
@@ -82,6 +83,15 @@ describe('terrain presets', () => {
     }
   });
 
+  it('a preset pick and Randomize keep the placed objects, and Randomize clears only the terrain', () => {
+    const from = { ...DEFAULT_SCENE, objects: BENCH_OBJECTS.demo, terrain: { ...DEFAULT_SCENE.terrain, strokes: [{ mode: 'raise' as const, radius: 12, strength: 0.5, points: [10, 10] }] } };
+    for (const id of TERRAIN_PRESET_IDS) expect(withTerrainPreset(from, id).objects).toBe(from.objects);
+    const rolled = withTerrainSeed(from, 777);
+    expect(rolled.objects).toBe(from.objects);
+    expect(rolled.terrain).toEqual({ seed: 777, preset: from.terrain.preset, strokes: [] });
+    expect({ ...rolled, terrain: from.terrain }).toEqual(from);
+  });
+
   it('switching the water on over the dunes floods the troughs instead of drowning the whole field', () => {
     const dunes = withTerrainPreset({ ...DEFAULT_SCENE, water: { enabled: true, level: 0.2 } }, 'dunes');
     expect(withWaterSwitched(dunes, true).water).toEqual({ enabled: true, level: PRESET_LOOKS.dunes!.waterLevel });
@@ -113,6 +123,24 @@ describe('shortcuts', () => {
     expect(shortcutFor(key('Escape'), true)).toEqual({ kind: 'escape' });
     expect(shortcutFor(key('r', { repeat: true }), true)).toBeNull();
     expect(shortcutFor(key('r', { altKey: true }), true)).toBeNull();
+  });
+
+  it('Delete and Backspace delete the selected object while editing, never held down or with a modifier', () => {
+    for (const k of ['Delete', 'Backspace']) {
+      expect(shortcutFor(key(k), true)).toEqual({ kind: 'deleteObject' });
+      expect(shortcutFor(key(k), false)).toBeNull();
+      expect(shortcutFor(key(k, { repeat: true }), true)).toBeNull();
+      for (const mod of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey'] as const) expect(shortcutFor(key(k, { [mod]: true }), true)).toBeNull();
+    }
+  });
+
+  it('Escape closes the link fallback, then leaves the render, then clears the selection', () => {
+    const idle = { linkFallback: false, renderPhase: 'idle' as const, selection: null };
+    expect(escapeTarget(idle)).toBeNull();
+    expect(escapeTarget({ ...idle, selection: 0 })).toBe('selection');
+    expect(escapeTarget({ ...idle, selection: 3, renderPhase: 'rendering' })).toBe('render');
+    expect(escapeTarget({ ...idle, selection: 3, renderPhase: 'result' })).toBe('render');
+    expect(escapeTarget({ linkFallback: true, renderPhase: 'rendering', selection: 3 })).toBe('linkFallback');
   });
 
   it('takes [ and ] however the layout types them, AltGr included, and while held', () => {

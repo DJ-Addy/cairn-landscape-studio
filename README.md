@@ -135,9 +135,25 @@ The Atmosphere feature extends Cairn's sky system with two classic landscape-stu
 
 Spec: [requirements](.kiro/specs/atmosphere/requirements.md) · [design](.kiro/specs/atmosphere/design.md) · [tasks](.kiro/specs/atmosphere/tasks.md)
 
+### Primitive objects
+
+Primitive objects put simple shapes in the landscape: six kinds (sphere, cube, cylinder, cone, an upright ring and a stacked-stone cairn) in six finishes (chrome, glass, gold, polished stone, matte clay and checker). They are drawn by the same ray-march shader as the terrain, so they cast and catch shadows, show in the water, fade into the haze and fog, and look the same in the live preview and the final render. They are placed, selected and moved on an Objects page of the left rack, and they travel in the share link. This closes the PRD stretch item **Primitive objects** ("Spheres and stacked stones placed on the terrain and included in the render") with closer parity of function to the classic studios, in Cairn's own names, icons and layout.
+
+- Objects travel with the scene
+- Six object kinds
+- Six object materials
+- Objects in the render
+- Performance with objects
+- The Objects page in the studio
+- Adding, editing and removing objects
+- Selecting and moving objects in the viewport
+- Keyboard
+- Objects when the terrain changes
+
+Spec: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/specs/objects/design.md) · [tasks](.kiro/specs/objects/tasks.md)
+
 ### Planned (specced, not built yet)
 
-- **Primitive objects**: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/specs/objects/design.md) · [tasks](.kiro/specs/objects/tasks.md)
 - **Sample gallery**: [requirements](.kiro/specs/sample-gallery/requirements.md) · [design](.kiro/specs/sample-gallery/design.md) · [tasks](.kiro/specs/sample-gallery/tasks.md)
 - **Terrain shaping**: [requirements](.kiro/specs/terrain-shaping/requirements.md) · [design](.kiro/specs/terrain-shaping/design.md) · [tasks](.kiro/specs/terrain-shaping/tasks.md)
 <!-- features:end -->
@@ -237,8 +253,13 @@ the share link's sculpt cap, the layouts (a phone on its side, a short laptop wi
 narrow desktop window), and the atmosphere (the Sky & light Sun and Air pages, fog and clouds
 changing the preview, one undo step per slider drag, a fogged link on the desktop and the phone,
 and both pages fitting the rack at six laptop sizes with their titles on one line, as tabs on
-the desktop and named groups for screen readers in the stacked editor): 77 checks in all. It prints a JSON summary and exits non-zero on any
-failure; add `--shots` to save screenshots to `shots/`.
+the desktop and named groups for screen readers in the stacked editor), and the objects (the
+Land and Objects pages, adding a sphere at the frame's centre and rendering it, its finish,
+size and lift as one undo step each, clicking and dragging objects in the viewport, Delete and
+Escape, sculpting under an object, links with objects on the desktop and the phone, twelve of
+the largest objects orbiting at 30 fps and rendering in under 20 s, and the Objects page
+fitting the rack at four laptop sizes, plus the checks from their verification round): 113 checks in all. It prints a JSON summary and exits
+non-zero on any failure; add `--shots` to save screenshots to `shots/`.
 Both scripts use the Chrome or Edge already installed on the machine.
 
 ## Deploy
@@ -270,12 +291,12 @@ how it was used.
   compiles the shaders and runs the headless render smoke test when a shader is saved, and
   reports console errors mapped back to shader lines;
   `spec-readme` regenerates the feature list above when a spec's requirements change;
-  `property-tests` runs the property tests of `src/terrain/`, `src/scene/` or
+  `property-tests` runs the property tests of `src/terrain/`, `src/scene/`, `src/objects/` or
   `src/materials/` when a file there is saved.
 - **MCP** (`.kiro/settings/mcp.json`): the Chrome DevTools MCP server, so Kiro can load the
   app, read shader errors from the console, capture render screenshots and check that the app
   makes no external requests.
-- **Property-based tests**: four properties taken from spec acceptance criteria, each named by
+- **Property-based tests**: five properties taken from spec acceptance criteria, each named by
   its id in the test title.
 
   | Id | Property | Test |
@@ -284,6 +305,7 @@ how it was used.
   | P2 | The same seed and preset always produce the same heightmap | `src/terrain/generate.test.ts` |
   | P3 | No brush stroke pushes a height outside 0 to 1 | `src/terrain/brush.test.ts` |
   | P4 | Material blend weights sum to 1 at every height and slope | `src/materials/blend.test.ts` |
+  | P5 | A scene's placed objects survive the link round trip, in order | `src/scene/serialize.test.ts` |
 
 - **Build log** (`KIRO_LOG.md`): what was specced and what was vibe-coded each day, a prompt
   that worked, and where Kiro went wrong and how steering fixed it.

@@ -2,6 +2,7 @@
  * The progressive final render.
  *
  * Passes, each drawn in tiles in scanline order from the top of the image down:
+ *   (preparing  the scene program is still compiling: the frozen preview frame shows meanwhile)
  *   coarse  1/16 linear resolution (16 px blocks)
  *   medium  1/4 (4 px blocks)
  *   full    full resolution, sample 1 (pixel centres)
@@ -19,11 +20,16 @@
  * page whose frames are throttled without being reported hidden (a background tab in headless
  * Chrome gets one frame a second) is not rendering. A late frame also halves the per-frame ray
  * budget, so a GPU that falls behind gets short frames again and its time is counted in full.
+ *
+ * Waiting for the scene program (a first render with objects on a cold shader cache waits for
+ * the objects final program) shows as the 'preparing' stage with the clock running. That wait
+ * counts in elapsedMs, what the user waited, but not against the time budget: the budget clock
+ * starts with the first frame that has a program, so a slow compile never costs samples.
  */
 import { applySceneUniforms, type SceneUniforms } from './uniforms';
 import { createTarget, deleteTarget, type Program, type Target } from './gl';
 
-export type RenderStage = 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
+export type RenderStage = 'preparing' | 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
 
 export interface RenderProgress {
   stage: RenderStage;
@@ -39,6 +45,13 @@ export interface RenderResult {
   height: number;
   samples: number;
   elapsedMs: number;
+  /** Of elapsedMs, the time spent waiting for the scene program to compile (the 'preparing' stage). */
+  prepareMs: number;
+  /**
+   * With FinalJobOptions.checkFinite (render-test only): how many values of the float
+   * accumulation target are not finite. One NaN pixel poisons the running mean, so it must be 0.
+   */
+  nonFinite?: number;
   /** PNG of the finished frame. */
   toBlob(): Promise<Blob>;
 }
@@ -72,6 +85,8 @@ export interface FinalJobOptions {
   samples: number;
   timeBudgetMs: number;
   onProgress?: (p: RenderProgress) => void;
+  /** Read the float accumulation target back once when done and count non-finite values (render-test only). */
+  checkFinite?: boolean;
 }
 
 type PassKind = 'coarse' | 'medium' | 'full' | 'refine';
@@ -163,6 +178,11 @@ export class FinalJob implements RenderJob {
   /** Progress and active time when refinement started (the full pass ended). */
   private readonly refineBase: number;
   private refineStartMs = -1;
+  /**
+   * Active time spent waiting for the scene program before the first pass. The time budget and
+   * the sample cost are measured on renderMs (elapsedMs less this), never on the wait.
+   */
+  private prepMs = 0;
 
   /** Active render time up to lastTick (see frame). */
   private activeMs = 0;
@@ -183,6 +203,8 @@ export class FinalJob implements RenderJob {
   constructor(host: JobHost, heights: Float32Array, uniforms: SceneUniforms, maxHeight: number, opts: FinalJobOptions) {
     this.host = host;
     this.opts = opts;
+    // Before anything is allocated: a program that is still compiling makes this a 'preparing' start.
+    if (!host.finalProgram()) this.stage = 'preparing';
     this.width = opts.width;
     this.height = opts.height;
     this.targetSamples = opts.samples;
@@ -285,6 +307,11 @@ export class FinalJob implements RenderJob {
     return this.activeMs + this.visibleGap(now);
   }
 
+  /** Render time so far: elapsedMs without the wait for the scene program. What the budget counts. */
+  private get renderMs(): number {
+    return this.elapsedMs - this.prepMs;
+  }
+
   /** Visible time since lastTick, capped at MAX_FRAME_GAP_MS unless `raw`. */
   private visibleGap(now: number, raw = false): number {
     const hidden = this.hiddenMs + (this.hiddenAt !== null ? now - this.hiddenAt : 0);
@@ -344,7 +371,7 @@ export class FinalJob implements RenderJob {
       p = left > 0 ? this.progressBase + ((1 - this.progressBase) * since) / left : this.progressBase;
       const span = this.opts.timeBudgetMs - this.refineStartMs;
       if (this.refineStartMs >= 0 && span > 0) {
-        const byTime = Math.min(1, Math.max(0, this.elapsedMs - this.refineStartMs) / span);
+        const byTime = Math.min(1, Math.max(0, this.renderMs - this.refineStartMs) / span);
         p = Math.max(p, this.refineBase + (1 - this.refineBase) * byTime);
       }
     }
@@ -409,7 +436,10 @@ export class FinalJob implements RenderJob {
 
     const program = this.host.finalProgram();
     if (!program) {
+      // Still compiling: the host keeps the frozen preview frame up, and the clock runs.
+      this.stage = 'preparing';
       this.host.present(this);
+      this.report();
       return;
     }
 
@@ -431,8 +461,13 @@ export class FinalJob implements RenderJob {
       if (this.budget >= MAX_RAYS_PER_FRAME) this.rampDone = true;
     }
 
-    // The reveal starts when the program is ready, so a slow first compile does not eat the pacing.
-    if (!this.uniformsApplied) this.passStart = this.sampleStart = now;
+    // The reveal and the budget clock start when the program is ready, so a slow first compile
+    // eats neither the pacing nor the samples.
+    if (!this.uniformsApplied) {
+      this.prepMs = now;
+      this.passStart = now;
+      this.sampleStart = 0;
+    }
     this.prepareProgram(program);
     let rays = 0;
     let limitedByBudget = false;
@@ -560,7 +595,7 @@ export class FinalJob implements RenderJob {
     this.passIndex++;
     this.tileIndex = 0;
     this.passStart = now;
-    const t = this.elapsedMs;
+    const t = this.renderMs;
     const passMs = t - this.sampleStart;
     this.sampleStart = t;
     if (pass.kind === 'full') {
@@ -588,7 +623,7 @@ export class FinalJob implements RenderJob {
    */
   private planRefinement(sampleMs: number, refine: boolean): void {
     const done = this.samplesDone;
-    const t = this.elapsedMs;
+    const t = this.renderMs;
     let costMs = 0;
     if (refine && this.rampDone) {
       this.steady.push({ t, n: done });
@@ -621,10 +656,24 @@ export class FinalJob implements RenderJob {
     this.targetSamples = n;
   }
 
+  /** Non-finite values in the accumulation target (0 when it is 8-bit, which cannot hold one). */
+  private countNonFinite(accum: Target): number {
+    const gl = this.host.gl;
+    if (this.host.accumFormat === gl.RGBA8) return 0;
+    const values = new Float32Array(this.width * this.height * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, accum.fbo);
+    gl.readPixels(0, 0, this.width, this.height, gl.RGBA, gl.FLOAT, values);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    let bad = 0;
+    for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) bad++;
+    return bad;
+  }
+
   private complete(): void {
     const gl = this.host.gl;
     const accum = this.accum!;
     const { width, height } = this;
+    const nonFinite = this.opts.checkFinite ? this.countNonFinite(accum) : undefined;
     // Resolve to 8-bit for the PNG.
     const resolve = createTarget(gl, width, height, gl.RGBA8, gl.NEAREST);
     const comp = this.host.compositeProgram;
@@ -667,6 +716,8 @@ export class FinalJob implements RenderJob {
       height,
       samples,
       elapsedMs,
+      prepareMs: this.prepMs,
+      ...(nonFinite === undefined ? {} : { nonFinite }),
       toBlob: () => (blob ??= encodePng(pixels, width, height)),
     };
     this.report();

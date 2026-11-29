@@ -1,6 +1,7 @@
 /**
  * Tactile building blocks: indicator beads, glossy gel buttons, recessed sliders,
- * the rocker switch, LCD readouts, keycaps, the engraved panel slab and its paged variant.
+ * the rocker switch, LCD readouts, keycaps, the engraved panel slab, its page switch
+ * (SlabPager) and its paged variant (PagedSlab).
  */
 import {
   memo,
@@ -80,6 +81,7 @@ export function SocketButton({
   hint,
   keyHint,
   testId,
+  disabled,
   onClick,
 }: {
   icon: IconName;
@@ -88,10 +90,12 @@ export function SocketButton({
   hint: string;
   keyHint?: string;
   testId?: string;
+  /** Dimmed and inert; the hint (on the socket, so it still shows on hover) should say why. */
+  disabled?: boolean;
   onClick: () => void;
 }) {
   return (
-    <div className="socket" data-hint={hint} data-key={keyHint}>
+    <div className={disabled ? 'socket is-disabled' : 'socket'} data-hint={hint} data-key={keyHint}>
       <span className="socket__well">
         <GelButton
           shape="round"
@@ -99,6 +103,7 @@ export function SocketButton({
           pressed={pressed}
           aria-label={caption}
           testId={testId}
+          disabled={disabled}
           onClick={onClick}
           hint={hint}
           keyHint={keyHint}
@@ -291,32 +296,120 @@ export function Readout({ children, className, testId }: { children: ReactNode; 
 
 export function Slab({
   title,
+  heading,
   icon,
   aside,
   children,
   className,
   lit = true,
+  id: sectionId,
+  hidden,
 }: {
   title: string;
+  /** What the head shows in place of the title (the title still names the slab for screen readers when it is in here). */
+  heading?: ReactNode;
   icon: IconName;
   aside?: ReactNode;
   children: ReactNode;
   className?: string;
   lit?: boolean;
+  id?: string;
+  /** Kept in the layout but not shown or reachable (the left rack's page that is not showing). */
+  hidden?: boolean;
 }) {
   const id = useId();
   return (
-    <section className={className ? `slab ${className}` : 'slab'} aria-labelledby={id}>
+    <section
+      id={sectionId}
+      className={[className ? `slab ${className}` : 'slab', hidden ? 'is-paged-out' : ''].filter(Boolean).join(' ')}
+      aria-labelledby={id}
+      aria-hidden={hidden || undefined}
+      inert={hidden || undefined}
+    >
       <header className="slab__head">
         <Bead on={lit} />
         <Icon name={icon} size={14} className="slab__icon" />
         <h2 id={id} className="engraved engraved--title">
-          {title}
+          {heading ?? title}
         </h2>
         {aside && <div className="slab__aside">{aside}</div>}
       </header>
       <div className="slab__body">{children}</div>
     </section>
+  );
+}
+
+/** One position of a page switch. */
+export interface PagerTab<T extends string> {
+  id: T;
+  /** One short word, engraved on the switch. */
+  label: string;
+  hint: string;
+  testId: string;
+  /** The id(s) of what this position shows, space separated (aria-controls). */
+  controls?: string;
+}
+
+/**
+ * The page switch that sits in a slab head (decisions.md item 4): a recessed track with
+ * engraved positions, the selected one a raised key with a lit indicator. A tab list with
+ * automatic activation (arrow keys, Home, End). PagedSlab switches the pages of one slab with
+ * it; the studio's left rack switches between its Land and Objects slabs with it.
+ *
+ * When the switch is drawn by whichever page is showing (the left rack draws it in the head of
+ * that page's first slab), a page change unmounts it and mounts another: pass the same
+ * `focusCarry` object to every copy, and the new one takes the focus back when the old one had it.
+ */
+export function SlabPager<T extends string>({
+  label,
+  tabs,
+  value,
+  onChange,
+  tabId,
+  focusCarry,
+}: {
+  label: string;
+  tabs: readonly PagerTab<T>[];
+  value: T;
+  onChange: (id: T) => void;
+  /** The id given to each tab (for aria-labelledby on its page). */
+  tabId?: (id: T) => string;
+  focusCarry?: { current: boolean };
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!focusCarry?.current) return;
+    focusCarry.current = false;
+    list.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true });
+  }, [focusCarry]);
+  return (
+    <div ref={list} className="pager" role="tablist" aria-label={label} onKeyDown={onTabListKeyDown}>
+      {tabs.map((p) => {
+        const active = p.id === value;
+        return (
+          <button
+            key={p.id}
+            type="button"
+            role="tab"
+            id={tabId?.(p.id)}
+            aria-selected={active}
+            aria-controls={p.controls}
+            tabIndex={active ? 0 : -1}
+            className={active ? 'pager__tab is-active' : 'pager__tab'}
+            data-testid={p.testId}
+            data-hint={p.hint}
+            onClick={() => {
+              if (active) return;
+              if (focusCarry) focusCarry.current = !!list.current?.contains(document.activeElement);
+              onChange(p.id);
+            }}
+          >
+            <span className="pager__led" aria-hidden="true" />
+            {p.label}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -362,29 +455,13 @@ export function PagedSlab<T extends string>({
   const tabId = (id: T) => `${base}tab-${id}`;
   const pageId = (id: T) => `${base}page-${id}`;
   const pager = stacked ? undefined : (
-    <div className="pager" role="tablist" aria-label={`${title} pages`} onKeyDown={onTabListKeyDown}>
-      {pages.map((p) => {
-        const active = p.id === page;
-        return (
-          <button
-            key={p.id}
-            type="button"
-            role="tab"
-            id={tabId(p.id)}
-            aria-selected={active}
-            aria-controls={pageId(p.id)}
-            tabIndex={active ? 0 : -1}
-            className={active ? 'pager__tab is-active' : 'pager__tab'}
-            data-testid={p.testId}
-            data-hint={p.hint}
-            onClick={() => onPage(p.id)}
-          >
-            <span className="pager__led" aria-hidden="true" />
-            {p.label}
-          </button>
-        );
-      })}
-    </div>
+    <SlabPager
+      label={`${title} pages`}
+      tabs={pages.map((p) => ({ id: p.id, label: p.label, hint: p.hint, testId: p.testId, controls: pageId(p.id) }))}
+      value={page}
+      onChange={onPage}
+      tabId={tabId}
+    />
   );
   const classes = ['slab--paged', stacked ? 'slab--stacked' : '', className ?? ''].filter(Boolean).join(' ');
   return (

@@ -57,7 +57,7 @@ _Traces to PRD: Primitive objects, "Spheres and stacked stones placed on the ter
 3. THE SYSTEM SHALL scale every kind uniformly by `size`, in [`OBJECT_SIZE_MIN`, `OBJECT_SIZE_MAX`] = [0.02, 0.4] world units, default 0.08, and turn it by `yaw` about the vertical axis through its base point.
 4. THE SYSTEM SHALL make the ring stand upright (its axis horizontal) and offset the cairn's stones slightly, so that turning a cube, a ring or a cairn visibly changes it.
 5. THE SYSTEM SHALL keep a CPU copy of every shape's signed distance function in `src/objects/sdf.ts`, with the same formulas and constants as `src/render/shaders/objects.glsl`, and every point where a shape's distance is negative SHALL lie inside that shape's bounding sphere. **(property test, `src/objects/sdf.test.ts`)**
-6. WHEN the user clicks the projected centre of a placed object's bounding sphere on the Objects page THE SYSTEM SHALL select that object, which shows that the CPU copy and the shader agree on where it is. **(`scripts/e2e.mjs`)**
+6. WHEN the user clicks the projected centre of a placed object's bounding sphere on the Objects page THE SYSTEM SHALL select that object, and a click inside the silhouette the shader draws SHALL select it while one 10 px outside it SHALL not, which shows that the CPU copy and the shader agree on where it is. **(`scripts/e2e.mjs`: the projected centre, and the drawn silhouettes of a sphere, a ring and a cairn)**
 7. THE SYSTEM SHALL draw no icon, shape arrangement, label or default object copied from another program.
 
 ### Requirement 3: Six object materials
@@ -86,7 +86,7 @@ _Traces to PRD: Primitive objects, "included in the render"; Progressive render,
 
 1. THE SYSTEM SHALL draw objects in the live preview and the final render from the same fragment shader source, with no object-only pass and no shading branch for one mode only.
 2. WHEN the light is above the horizon THE SYSTEM SHALL let every object cast a soft shadow on the terrain, the ground plane, the water surface and the other objects, and let the terrain shade objects.
-3. WHEN haze or ground fog is set THE SYSTEM SHALL fade an object by the same `applyHaze` as terrain at the same distance.
+3. WHEN haze or ground fog is set THE SYSTEM SHALL fade an object by the same `applyAtmosphere` as terrain at the same distance.
 4. WHEN the water is on THE SYSTEM SHALL show the objects above it in the water reflection, and show the parts below the surface through the water like the lake bed.
 5. WHEN the heightmap changes (a frame of a sculpt stroke, a rebuild after undo, redo, an opened link, a preset or seed change, or a terrain-shape rebuild) THE SYSTEM SHALL draw every object on the new surface in that same frame, and picking SHALL use the same live heightmap.
 6. WHEN an object rises above the highest terrain or reaches past the tile's edge THE SYSTEM SHALL still draw it whole, with its full shadow and reflection.
@@ -103,7 +103,7 @@ _Traces to PRD: Performance budgets (`.kiro/steering/tech.md`). Binding rule: de
 
 #### Acceptance Criteria
 
-1. WHEN 12 objects of the largest size are placed (`render-test.html#bench&objs=worst`) THE SYSTEM SHALL draw a preview frame in at most 33 ms at 1440 x 900 at the default preview scale on the integrated AMD Radeon GPU, and also with the storm sky at full cloud coverage and dense ground fog (`#bench&objs=worst&sky=storm&cover=1&fog=1&fogh=0.5`).
+1. WHEN 12 objects of the largest size are placed (`render-test.html#bench&objs=worst`) THE SYSTEM SHALL draw a preview frame in at most 33 ms at 1440 x 900 at the default preview scale on the integrated AMD Radeon GPU, and also with the storm sky at full cloud coverage and dense ground fog (`#bench&objs=worst&sky=storm&cover=1&fog=1&fogh=0.5`), and in a larger or high-DPI window, where the preview's pixel cap sets the cost (`#bench&objs=worst&scale=1`).
 2. WHEN the six-object demo scene is placed (`render-test.html#bench&objs=demo`) THE SYSTEM SHALL draw a preview frame in at most 16 ms on the same machine (two times headroom).
 3. WHEN the worst-case scene is opened from a link in the app THE SYSTEM SHALL keep orbiting at 30 fps or better (the existing e2e orbit check).
 4. WHEN the worst-case scene is rendered at 1280 x 720 (`render-test.html#final&w=1280&h=720&objs=worst`) THE SYSTEM SHALL finish with all 32 samples (none dropped by the 18 s budget) in under 20 s; the time SHALL be recorded, target under 10 s.
@@ -112,6 +112,8 @@ _Traces to PRD: Performance budgets (`.kiro/steering/tech.md`). Binding rule: de
 7. THE SYSTEM SHALL keep the objects program within the 224 fragment uniform vectors WebGL2 guarantees. **(`src/render/render.test.ts`)**
 8. WHEN `pickObject` runs against 12 objects THE SYSTEM SHALL return in under 0.5 ms (timed in `src/objects/sdf.test.ts`), and `npm test` SHALL stay under about 20 s.
 9. THE SYSTEM SHALL keep the production bundle under 400 kB of JS gzipped and make no runtime network request.
+10. WHILE the live preview draws a scene without its objects because their program is still compiling THE SYSTEM SHALL say so in the viewport ("Preparing objects"); IF an objects program cannot be built THEN THE SYSTEM SHALL draw the scene without its objects and SHALL NOT keep redrawing it while nothing changes.
+11. WHEN Render is pressed while the render's program is still compiling THE SYSTEM SHALL show the frozen preview of the frame where the render will resolve, with the stage "Preparing" and the render's clock running, and that wait SHALL NOT count against the time budget that decides how many samples are drawn.
 
 ### Requirement 6: The Objects page in the studio
 
@@ -144,7 +146,7 @@ _Traces to PRD: Primitive objects; Interface rules, "every edit is one undo step
 3. WHEN that point lies within 0.02 (in u, v) of an object already placed THE SYSTEM SHALL step it out along a spiral in 0.04 steps until it is clear (at most 12 steps), so repeated adds never stack unseen.
 4. WHEN the user clicks Duplicate THE SYSTEM SHALL add a copy of the selected object moved 0.03 in u and in v, moved −0.03 instead on an axis where +0.03 would leave [0, 1], select the copy and record one undo step.
 5. WHEN the user clicks Delete, or presses Delete or Backspace (Requirement 9) THE SYSTEM SHALL remove the selected object, clear the selection and record one undo step.
-6. WHEN the user drags the Size, Lift or Turn slider THE SYSTEM SHALL update the selected object within one frame, with lift in [`OBJECT_LIFT_MIN`, `OBJECT_LIFT_MAX`] = [−0.1, 0.5] world units and turn in [0, 360), and record the whole gesture as one undo step.
+6. WHEN the user drags the Size, Lift or Turn slider THE SYSTEM SHALL update the selected object within one frame, with lift in [`OBJECT_LIFT_MIN`, `OBJECT_LIFT_MAX`] = [−0.1, 0.5] world units and turn in [0, 360), and record the whole gesture as one undo step, however long it pauses.
 7. WHEN the user picks a material sphere THE SYSTEM SHALL apply it to the selected object within one frame as one undo step.
 8. WHEN the user undoes or redoes an object edit THE SYSTEM SHALL restore the objects and keep the live camera, like every other edit.
 
@@ -157,13 +159,13 @@ _Traces to PRD: Primitive objects, "placed on the terrain". Binding rule: decisi
 #### Acceptance Criteria
 
 1. WHILE the Objects page is active and the studio is not the phone viewer WHEN the user presses the primary button without Alt on the viewport and the nearest object hit by the pointer's ray is nearer than the terrain hit THE SYSTEM SHALL select that object and start moving it.
-2. WHEN the pointer then moves THE SYSTEM SHALL move the object so that the point grabbed on the horizontal plane through its base keeps under the pointer, re-seat it on the terrain at every position, keep u and v on the 0.001 grid, and record the whole drag as one undo step.
+2. WHEN the pointer then moves THE SYSTEM SHALL move the object so that the point grabbed on the horizontal plane through its base keeps under the pointer, re-seat it on the terrain at every position, keep u and v on the 0.001 grid, and record the whole drag as one undo step, however long it pauses; WHEN the selection is cleared or moves to another object during the drag (Escape, Delete), or anything else changes the dragged object (undo, a pasted link), THE SYSTEM SHALL end the drag, so it never moves another object.
 3. WHEN the press misses every object, or uses the right button or Alt THE SYSTEM SHALL orbit as today.
 4. WHEN a click (released within 4 px and 300 ms of the press) hits no object THE SYSTEM SHALL clear the selection; an orbit drag SHALL keep it.
 5. WHILE the Land page is active THE SYSTEM SHALL never select or move an object from the viewport: an orbit drag that starts on an object orbits, and a sculpt stroke over an object sculpts the terrain under it.
 6. WHEN the user leaves the Objects page THE SYSTEM SHALL clear the selection.
 7. WHEN undo, redo, an opened or pasted link, or any other scene change leaves the selected index at or past the end of `objects` THE SYSTEM SHALL clear the selection.
-8. WHILE an object is selected THE SYSTEM SHALL mark it with a ring on the ground around its base in the live preview only (never in the final render or the PNG), and light its chip.
+8. WHILE an object is selected THE SYSTEM SHALL mark it with a ring around its base, on the horizontal plane through its base and hidden by whatever stands in front of it, in the live preview only (never in the final render or the PNG), and light its chip.
 9. THE SYSTEM SHALL let the chips be reached and chosen from the keyboard (a radio group with arrow keys), so an object can be selected without a pointer.
 
 ### Requirement 9: Keyboard
@@ -174,9 +176,10 @@ _Traces to PRD: Interface rules. Binding rule: decisions.md item 7._
 
 #### Acceptance Criteria
 
-1. WHEN Delete or Backspace is pressed while an object is selected on the Objects page and the focus is not in a text field THE SYSTEM SHALL delete the object; key repeats and presses with nothing selected SHALL do nothing.
+1. WHEN Delete or Backspace is pressed while an object is selected on the Objects page and the focus is not in a text field THE SYSTEM SHALL delete the object; key repeats, presses with Ctrl, Cmd, Alt or Shift, and presses with nothing selected SHALL do nothing.
 2. WHEN Escape is pressed THE SYSTEM SHALL do the first of these that applies: dismiss the link fallback, leave a running or finished render, clear the object selection.
 3. WHEN a tool key (1 to 4) is pressed THE SYSTEM SHALL pick that tool and switch the left rack to the Land page.
+4. WHEN Delete (the button or the key) or Escape removes the control that holds the keyboard focus THE SYSTEM SHALL move the focus to the chip that takes the deleted object's place (or the one that was selected), or to the first add socket when no object is left, never back to the page.
 
 ### Requirement 10: Objects when the terrain changes
 

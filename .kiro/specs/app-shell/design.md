@@ -51,7 +51,7 @@ interface StudioActions {
 
 ### Store (`src/scene/store.ts`)
 
-`getScene`, `subscribe`, `useScene`, `useSceneSelector`, `updateScene(recipe, { history, coalesceKey })`, `setScene`, `endCoalesce`, `undo`, `redo`, `useHistory`, `initialScene`, `listenForSceneLinks`. Consecutive updates with the same `coalesceKey`, each within 800 ms of the last, merge into one undo entry until `endCoalesce()` closes the group; the UI calls it when a drag or slider gesture ends, so two separate sun drags are two undo steps. Camera moves are not undo steps: they use `history: 'skip'`, an update that changes only the camera never records history, and undo and redo restore everything but the camera, which keeps its live value. A new edit after an undo clears the redo stack.
+`getScene`, `subscribe`, `useScene`, `useSceneSelector`, `updateScene(recipe, { history, coalesceKey, gesture })`, `setScene`, `endCoalesce`, `undo`, `redo`, `useHistory`, `initialScene`, `listenForSceneLinks`. Consecutive updates with the same `coalesceKey`, each within 800 ms of the last, merge into one undo entry until `endCoalesce()` closes the group; the UI calls it when a drag or slider gesture ends, so two separate sun drags are two undo steps. A gesture's updates also pass `gesture: true` (added by the objects spec's verification round, Nov 29): they merge with the open group of their key however long ago its last update came, so a slider or drag held still for a second is still one undo step; only `endCoalesce()`, another key or none, undo and redo close it. Camera moves are not undo steps: they use `history: 'skip'`, an update that changes only the camera never records history, and undo and redo restore everything but the camera, which keeps its live value. A new edit after an undo clears the redo stack.
 
 ### Layout
 
@@ -94,7 +94,7 @@ The shell adds no scene data. UI state (active tool, brush radius and strength, 
 
 | Check | Where | What |
 | --- | --- | --- |
-| Store history | `src/scene/store.test.ts` | One undo entry per coalesced drag, `endCoalesce` splits two drags, camera-only updates leave no entry, undo and redo keep the live camera, redo cleared after a new edit, at most 200 entries |
+| Store history | `src/scene/store.test.ts` | One undo entry per coalesced drag, a `gesture` held still is one entry, `endCoalesce` splits two drags, camera-only updates leave no entry, undo and redo keep the live camera, redo cleared after a new edit, at most 200 entries |
 | App logic | `src/app/appLogic.test.ts`, `src/app/sculptSync.test.ts`, `src/app/framing.test.ts` | Shortcut mapping (AltGr, held keys), the water guard property, the Dunes look, live-sculpt replay and terrain sync, preset framing |
 | Component gallery | `npm run smoke -- --page ui-lab.html --out shots/ui-lab.png` | Every component renders with mock data; no console errors; screenshot reviewed against `look.md` |
 | App boot | `npm run smoke -- --out shots/app.png` | `__cairn.ready`, a lit default scene, no console errors |

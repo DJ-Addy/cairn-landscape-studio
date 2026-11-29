@@ -371,6 +371,12 @@
     0 2px 8px rgba(0, 0, 0, 0.25);
 }
 
+/* The objects' shader program is still compiling: the badge reads as busy, in the accent. */
+.vp-badge--busy {
+  color: var(--amber-hi);
+  background: rgba(14, 15, 17, 0.68);
+}
+
 .vp-overlay {
   position: absolute;
   inset: 0;
@@ -1711,6 +1717,535 @@
   }
 }
 
+/* ---------- The left rack's two pages: Land and Objects (objects spec R6) ----------
+   Every slab of both pages stays in the rack's grid. The Objects slab spans the Terrain and
+   Sculpt rows, and the page that is not showing is only hidden (visibility), so the rack is as
+   tall on either page and switching pages never moves Material and Water (decisions.md item 4).
+   The rows and their gaps are the flex column's they replace, tier for tier. */
+
+.rack--left {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(4, auto);
+  align-content: start;
+}
+
+.rack--left > .slab--terrain {
+  grid-area: 1 / 1;
+}
+
+.rack--left > .slab--sculpt {
+  grid-area: 2 / 1;
+}
+
+.rack--left > .slab--objects {
+  grid-area: 1 / 1 / 3 / 2;
+}
+
+.rack--left > .slab--material {
+  grid-area: 3 / 1;
+}
+
+.rack--left > .slab--water {
+  grid-area: 4 / 1;
+}
+
+/* The scroll cue spans every row and rests on the foot of the last, so it adds no row. */
+.rack--left::after {
+  grid-area: 1 / 1 / 5 / 2;
+  align-self: end;
+  margin: 0 -4px;
+}
+
+.rack--left > .slab.is-paged-out {
+  visibility: hidden;
+}
+
+/* A slab head that carries the page switch: the switch replaces the note on the right. */
+.slab--switched .slab__aside,
+.slab--objects .slab__aside {
+  min-width: 0;
+}
+
+/* The object count, an amber counter where a title would be (the lit switch says "Objects"). */
+.slab__count {
+  display: inline-flex;
+  align-items: baseline;
+  /* The recess overhangs the line, so the heading stays one engraved line tall. */
+  margin: -3px 0 -2px;
+  padding: 3px 6px 2px;
+  border-radius: 5px;
+  font: 600 11px/1 var(--font-ui);
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  color: var(--lcd-ink);
+  background: var(--lcd-bg);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.9),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+  text-shadow: 0 0 6px rgba(255, 170, 60, 0.45);
+}
+
+.slab__count-of {
+  margin-left: 1px;
+  font-size: 9.5px;
+  opacity: 0.6;
+}
+
+/* ---------- The Objects slab ---------- */
+
+.slab--objects {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.slab--objects > .slab__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 0;
+}
+
+/* Add: six sockets in one row (captions in the sphere-label face: "Cylinder" must fit a sixth). */
+.obj-adds {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0;
+}
+
+.obj-adds .socket {
+  gap: 5px;
+}
+
+.obj-adds .socket__well {
+  padding: 3px;
+}
+
+.obj-adds .socket .gel--round {
+  width: 32px;
+  height: 32px;
+}
+
+.obj-adds .socket__caption {
+  font: 500 9.5px/1 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.obj-adds .socket.is-disabled .socket__caption {
+  opacity: 0.45;
+}
+
+/* At the cap the sockets dim and say why, across their row. */
+.obj-adds__full {
+  position: absolute;
+  inset: 50% 6px auto;
+  transform: translateY(-50%);
+  margin: 0;
+  padding: 4px 8px 3px;
+  border-radius: 6px;
+  text-align: center;
+  font: 600 10px/1.1 var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--lcd-ink);
+  background: rgba(10, 11, 10, 0.88);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.9),
+    0 0 0 1px rgba(0, 0, 0, 0.6);
+  text-shadow: 0 0 6px rgba(255, 170, 60, 0.45);
+  pointer-events: none;
+}
+
+/* The tray: one chip per placed object in a recessed well, Duplicate and Delete at its end. */
+.obj-tray {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.obj-well {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--well-top), var(--well-bot));
+  box-shadow:
+    inset 0 2px 3px rgba(0, 0, 0, 0.8),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+.obj-chips {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 34px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+/* More chips wait past a faded edge (set while the tray overflows that way). */
+.obj-chips.fade-right {
+  mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent);
+}
+
+.obj-chips.fade-left {
+  mask-image: linear-gradient(90deg, transparent, #000 22px);
+}
+
+.obj-chips.fade-left.fade-right {
+  mask-image: linear-gradient(90deg, transparent, #000 22px, #000 calc(100% - 22px), transparent);
+}
+
+.obj-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.obj-chip {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--ink-3);
+  background: linear-gradient(180deg, #4b4d53 0%, #36383d 50%, #2a2c30 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 0 0 1px rgba(0, 0, 0, 0.72),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  transition:
+    color 0.15s,
+    box-shadow 0.15s,
+    transform 0.08s var(--ease-press);
+}
+
+.obj-chip:hover {
+  color: var(--ink);
+}
+
+.obj-chip:active {
+  transform: translateY(1px);
+}
+
+.obj-chip.is-active {
+  color: var(--amber-hi);
+  background: linear-gradient(180deg, #2a2b2f 0%, #303237 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.7),
+    0 0 0 1.5px rgba(244, 181, 92, 0.95),
+    0 0 10px rgba(244, 181, 92, 0.35);
+}
+
+.obj-chip.is-active .icon {
+  filter: drop-shadow(0 0 3px rgba(255, 186, 90, 0.9));
+}
+
+.obj-chip:focus-visible {
+  outline-offset: 1px;
+}
+
+/* Its finish, as a tiny glossy bead in the corner. */
+.obj-chip__dot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75);
+}
+
+.obj-chips__empty {
+  padding-left: 6px;
+  font: 500 10.5px/1 var(--font-ui);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  color: var(--ink-4);
+}
+
+.obj-tray__actions {
+  flex: none;
+  display: flex;
+  gap: 5px;
+}
+
+.obj-tray__actions .gel--round.gel--sm {
+  width: 28px;
+  height: 28px;
+}
+
+/* The selected object: its finish, then Size, Lift and Turn. The slab is exactly as tall as
+   Terrain and Sculpt together, so its groups spread down it evenly. */
+.obj-edit {
+  display: contents;
+}
+
+.obj-finish__top {
+  margin-bottom: 4px;
+}
+
+.obj-finish__name {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.spheres--objects {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.sphere-btn--object {
+  padding: 2px 0 6px;
+}
+
+.sphere-btn--object .sphere-btn__ball {
+  width: 30px;
+  height: 30px;
+}
+
+.sphere-btn--object .sphere-btn__plinth {
+  top: 28px;
+  width: 28px;
+  height: 8px;
+  margin-left: -14px;
+}
+
+/* One row of six: the LCD in the Finish row names the lit one. */
+.sphere-btn--object .sphere-btn__label {
+  display: none;
+}
+
+/* Full-height windows have the room for the studio's own material look: two rows of three
+   spheres, each named under its plinth, like the terrain materials. */
+@media (min-height: 891px) {
+  .spheres--objects {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+
+  .sphere-btn--object {
+    gap: 7px;
+    padding: 3px 0 2px;
+  }
+
+  .sphere-btn--object .sphere-btn__ball {
+    width: 36px;
+    height: 36px;
+  }
+
+  .sphere-btn--object .sphere-btn__plinth {
+    top: 34px;
+    width: 34px;
+    margin-left: -17px;
+  }
+
+  .sphere-btn--object .sphere-btn__label {
+    display: block;
+  }
+
+  .obj-finish__name {
+    display: none;
+  }
+}
+
+.obj-sliders > .slider:first-child {
+  margin-top: 0;
+}
+
+/* Nothing selected: an empty bay with one line of help, never disabled controls. */
+.obj-hint {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: 12px;
+  text-align: center;
+  font: 500 11.5px/1.45 var(--font-ui);
+  color: var(--ink-3);
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.24), rgba(0, 0, 0, 0.08));
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Compact sliders: label, groove and value on one row, like a console's faders. */
+.slab--objects .obj-sliders .slider {
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+
+.slab--objects .obj-sliders .slider__top {
+  display: contents;
+}
+
+.slab--objects .obj-sliders .slider__top > label {
+  grid-area: 1 / 1;
+}
+
+.slab--objects .obj-sliders .slider__input {
+  grid-area: 1 / 2;
+}
+
+.slab--objects .obj-sliders .slider__value {
+  grid-area: 1 / 3;
+  min-width: 50px;
+}
+
+/* 244 px racks: the head holds the bead, the count and the switch; the icon steps aside. */
+@media (max-width: 1100px) {
+  .slab--switched:not(.slab--stacked) .slab__icon,
+  .slab--objects .slab__icon {
+    display: none;
+  }
+
+  .rack--left .pager__tab {
+    gap: 3px;
+    padding: 0 5px 0 4px;
+    letter-spacing: 0.12em;
+  }
+
+  .obj-adds .socket .gel--round {
+    width: 30px;
+    height: 30px;
+  }
+
+  .obj-adds .socket__caption {
+    font-size: 9px;
+  }
+}
+
+@media (max-height: 890px) {
+  .slab--objects > .slab__body {
+    gap: 8px;
+  }
+}
+
+@media (max-height: 760px) {
+  .slab--objects > .slab__body {
+    gap: 7px;
+  }
+
+  .obj-adds .socket {
+    gap: 3px;
+  }
+
+  .obj-chips {
+    height: 32px;
+  }
+
+  .sphere-btn--object .sphere-btn__ball {
+    width: 28px;
+    height: 28px;
+  }
+
+  .sphere-btn--object .sphere-btn__plinth {
+    top: 26px;
+  }
+}
+
+/* The short tiers: bare add sockets (their hints and names stay), a slimmer tray and finish row. */
+@media (max-height: 700px) {
+  .slab--objects > .slab__body {
+    gap: 6px;
+  }
+
+  .obj-adds .socket__caption {
+    display: none;
+  }
+
+  .obj-adds .socket .gel--round {
+    width: 30px;
+    height: 30px;
+  }
+
+  .obj-chips {
+    height: 30px;
+  }
+
+  .obj-chip {
+    width: 28px;
+    height: 24px;
+  }
+
+  .obj-tray__actions .gel--round.gel--sm {
+    width: 26px;
+    height: 26px;
+  }
+
+  .obj-finish__top {
+    margin-bottom: 2px;
+  }
+
+  .sphere-btn--object {
+    padding: 1px 0 5px;
+  }
+
+  .sphere-btn--object .sphere-btn__ball {
+    width: 24px;
+    height: 24px;
+  }
+
+  .sphere-btn--object .sphere-btn__plinth {
+    top: 21px;
+    width: 24px;
+    margin-left: -12px;
+  }
+
+  .obj-hint {
+    font-size: 11px;
+  }
+}
+
+@media (max-height: 600px) {
+  .obj-adds .socket .gel--round {
+    width: 28px;
+    height: 28px;
+  }
+
+  .obj-chips {
+    height: 28px;
+  }
+
+  .obj-chip {
+    height: 22px;
+  }
+}
+
+/* Tall screens: the racks spread their slabs down to the foot of the bezel. */
+@media (min-width: 1500px) and (min-height: 1000px) {
+  .rack--left {
+    align-content: space-between;
+  }
+
+  .obj-adds .socket .gel--round {
+    width: 38px;
+    height: 38px;
+  }
+
+  .sphere-btn--object .sphere-btn__ball {
+    width: 40px;
+    height: 40px;
+  }
+
+  .sphere-btn--object .sphere-btn__plinth {
+    top: 38px;
+    width: 38px;
+    margin-left: -19px;
+  }
+}
+
 /* ---------- Stacked editor ----------
    A window too narrow (or too short) for three columns: a fine-pointer desktop window snapped
    to half a screen, or zoomed to 200 %. The screen comes first at the full width, the panels
@@ -1768,6 +2303,12 @@
   /* The panels scroll here, so a paged slab shows all its pages, one after another, without
      its switch (PagedSlab reads the same query, STACKED_QUERY in useMediaQuery.ts, and
      renders .pages--all). */
+
+  /* The left rack's Land | Objects switch stays: its pages are modes of the viewport, not just
+     more controls. The page that is not showing leaves the layout instead of keeping its room. */
+  .studio:not(.studio--narrow) .rack--left > .slab.is-paged-out {
+    display: none;
+  }
 
   /* Render leads its column, right under the screen it fills */
   .studio:not(.studio--narrow) .rack--right > .slab--render {
@@ -1867,6 +2408,7 @@
 
   .studio:not(.studio--narrow) .rack--left > .slab {
     order: 4;
+    grid-area: auto;
   }
 
   .studio:not(.studio--narrow) .rack--right > .slab:not(.slab--render) {

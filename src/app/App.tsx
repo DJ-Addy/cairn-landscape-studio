@@ -4,12 +4,13 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { MATERIALS } from '../materials/materials';
-import { BRUSH_RADIUS_MAX, BRUSH_RADIUS_MIN, WATER_LEVEL_MAX, WATER_LEVEL_MIN } from '../scene/constants';
+import { OBJECT_MATERIALS, OBJECT_SHAPES } from '../objects';
+import { BRUSH_RADIUS_MAX, BRUSH_RADIUS_MIN, OBJECT_COUNT_MAX, WATER_LEVEL_MAX, WATER_LEVEL_MIN } from '../scene/constants';
 import { DEFAULT_SCENE } from '../scene/defaults';
 import { clamp } from '../scene/math';
 import { sceneToUrl } from '../scene/serialize';
 import { endCoalesce, getScene, redo, undo, updateScene, useHistory, useScene } from '../scene/store';
-import { MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS } from '../scene/types';
+import { MATERIAL_IDS, OBJECT_KINDS, OBJECT_MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type SceneObject } from '../scene/types';
 import { SKY_PRESETS } from '../sky/presets';
 import { randomSeed, TERRAIN_PRESETS } from '../terrain';
 import { copyText } from '../export/clipboard';
@@ -17,7 +18,11 @@ import { Studio } from '../ui/Studio';
 import type {
   AtmospherePatch,
   FrameRect,
+  LeftPage,
   MaterialOption,
+  ObjectKindOption,
+  ObjectMaterialOption,
+  ObjectsModel,
   PreviewScale,
   SkyPresetOption,
   StudioActions,
@@ -27,8 +32,9 @@ import type {
 import { NARROW_QUERY, useMediaQuery } from '../ui/useMediaQuery';
 import type { Engine } from './engine';
 import { loadPrefs, savePrefs } from './prefs';
-import { useShortcuts } from './shortcuts';
-import { PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withWaterSwitched } from './presetViews';
+import { withObjectChanged, withObjectDuplicated, withObjectRemoved } from './objectEdits';
+import { escapeTarget, useShortcuts } from './shortcuts';
+import { PRESET_DEFAULT_NOTE, PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
 import { withAtmosphere, withSkyPreset } from './skySun';
 import { usePresetThumbnails } from './thumbnails';
 import { showToast, useToast } from './toasts';
@@ -44,6 +50,18 @@ const MATERIAL_OPTIONS: MaterialOption[] = MATERIAL_IDS.map((id) => ({
   id,
   label: MATERIALS[id].label,
   swatch: MATERIALS[id].swatch,
+}));
+
+const OBJECT_KIND_OPTIONS: ObjectKindOption[] = OBJECT_KINDS.map((id) => ({
+  id,
+  label: OBJECT_SHAPES[id].label,
+  turns: OBJECT_SHAPES[id].turns,
+}));
+
+const OBJECT_MATERIAL_OPTIONS: ObjectMaterialOption[] = OBJECT_MATERIAL_IDS.map((id) => ({
+  id,
+  label: OBJECT_MATERIALS[id].label,
+  swatch: OBJECT_MATERIALS[id].swatch,
 }));
 
 /**
@@ -98,10 +116,19 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
   const frameFit = useSyncExternalStore(engine.subscribeFrame, engine.getFrameFit, engine.getFrameFit);
   const [linkFallback, setLinkFallback] = useState<string | null>(null);
   const [previewMs, setPreviewMs] = useState<number | null>(null);
+  const [leftPage, setLeftPage] = useState<LeftPage>('land');
+  const selection = useSyncExternalStore(engine.subscribeSelection, engine.getSelection, engine.getSelection);
+  const objectsPreparing = useSyncExternalStore(engine.subscribeObjectsPreparing, engine.getObjectsPreparing, engine.getObjectsPreparing);
   const thumbs = usePresetThumbnails(scene.terrain.seed, ready && !narrow);
+  // The Objects page owns the viewport's left button (decisions.md item 7): there it orbits, or
+  // selects and drags an object, and the sculpt tool waits until the Land page is back.
+  const objectMode = !narrow && leftPage === 'objects';
 
-  useEffect(() => engine.setTool(narrow ? 'orbit' : tool), [engine, tool, narrow]);
+  // Layout effects: the engine follows the page in the same commit, before the page is painted,
+  // so the viewport never draws a frame of the Objects page outside object mode.
+  useLayoutEffect(() => engine.setTool(narrow || objectMode ? 'orbit' : tool), [engine, tool, narrow, objectMode]);
   useEffect(() => engine.setViewOnly(narrow), [engine, narrow]);
+  useLayoutEffect(() => engine.setObjectMode(objectMode), [engine, objectMode]);
   useEffect(() => engine.setBrush(brushRadius, brushStrength), [engine, brushRadius, brushStrength]);
   useEffect(() => engine.setPreviewScale(previewScale), [engine, previewScale]);
   useEffect(() => savePrefs({ brushRadius, brushStrength, previewScale }), [brushRadius, brushStrength, previewScale]);
@@ -139,24 +166,30 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     }
   }, [engine]);
 
-  const actions = useMemo<StudioActions>(
-    () => ({
+  const actions = useMemo<StudioActions>(() => {
+    /** A change to the selected object; nothing without a selection. */
+    const changeSelected = (patch: Partial<SceneObject>, coalesceKey?: string) => {
+      const i = engine.getSelection();
+      if (i !== null) updateScene((s) => withObjectChanged(s, i, patch), coalesceKey ? { coalesceKey, gesture: true } : undefined);
+    };
+    return {
       // Framing and suggested look (Dunes: sandstone, no water) land in the same undo step.
       onTerrainPreset: (id) => updateScene((s) => keepEyeAboveWater(withTerrainPreset(s, id))),
-      onRandomize: () =>
-        updateScene((s) => ({ ...s, terrain: { seed: randomSeed(), preset: s.terrain.preset, strokes: [] } })),
+      // A new seed for the same preset; sculpting is cleared, objects stay (objects spec R10.1).
+      onRandomize: () => updateScene((s) => withTerrainSeed(s, randomSeed())),
       onTool: setTool,
       onBrushRadius: setBrushRadius,
       onBrushStrength: setBrushStrength,
-      onSun: (sun) => updateScene((s) => ({ ...s, sky: { ...s.sky, sun } }), { coalesceKey: 'sun' }),
+      onSun: (sun) => updateScene((s) => ({ ...s, sky: { ...s.sky, sun } }), { coalesceKey: 'sun', gesture: true }),
       // A drag or slider gesture ended: the next one is its own undo step, however soon it starts.
+      // Until then the gesture's updates are one step however long it pauses (gesture: true).
       onSunCommit: endCoalesce,
       onSliderCommit: endCoalesce,
       // Colours, sun, haze, clouds and fog together: one undo step.
       onSkyPreset: (id) => updateScene((s) => withSkyPreset(s, id)),
-      onHaze: (haze) => updateScene((s) => ({ ...s, sky: { ...s.sky, haze } }), { coalesceKey: 'haze' }),
+      onHaze: (haze) => updateScene((s) => ({ ...s, sky: { ...s.sky, haze } }), { coalesceKey: 'haze', gesture: true }),
       onAtmosphere: (patch) =>
-        updateScene((s) => ({ ...s, sky: withAtmosphere(s.sky, patch) }), { coalesceKey: atmosphereKey(patch) }),
+        updateScene((s) => ({ ...s, sky: withAtmosphere(s.sky, patch) }), { coalesceKey: atmosphereKey(patch), gesture: true }),
       onMaterial: (id) => updateScene((s) => ({ ...s, material: { id } })),
       // Water that would cover the eye lifts the camera in the same update.
       onWaterToggle: (enabled) => updateScene((s) => keepEyeAboveWater(withWaterSwitched(s, enabled))),
@@ -164,7 +197,7 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       onWaterLevel: (level) =>
         updateScene(
           (s) => keepEyeAboveWater({ ...s, water: { enabled: true, level: clamp(level, WATER_LEVEL_MIN, WATER_LEVEL_MAX) } }),
-          { coalesceKey: 'water-level' },
+          { coalesceKey: 'water-level', gesture: true },
         ),
       onOrbit: (dYaw, dPitch) => engine.orbit(dYaw, dPitch),
       // A camera move, so not an undo step.
@@ -182,20 +215,60 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       onUndo: undoKeepingView,
       onRedo: redoKeepingView,
       onDismissLinkFallback: () => setLinkFallback(null),
-    }),
-    [engine, copyLink, download],
-  );
+      onLeftPage: (page) => {
+        endCoalesce();
+        setLeftPage(page);
+      },
+      onAddObject: (kind) => engine.addObject(kind),
+      onSelectObject: (index) => engine.setSelection(index),
+      onDuplicateObject: () => {
+        const i = engine.getSelection();
+        if (i === null) return;
+        const before = getScene().objects.length;
+        updateScene((s) => withObjectDuplicated(s, i));
+        if (getScene().objects.length > before) engine.setSelection(before);
+      },
+      onDeleteObject: () => {
+        const i = engine.getSelection();
+        if (i === null) return;
+        engine.setSelection(null);
+        updateScene((s) => withObjectRemoved(s, i));
+      },
+      onObjectMaterial: (material) => changeSelected({ material }),
+      onObjectSize: (size) => changeSelected({ size }, 'object-size'),
+      onObjectLift: (lift) => changeSelected({ lift }, 'object-lift'),
+      onObjectTurn: (yaw) => changeSelected({ yaw }, 'object-turn'),
+    };
+  }, [engine, copyLink, download]);
 
   useShortcuts(
     {
       render: () => {
         if (engine.getStatus().phase !== 'rendering') engine.startRender();
       },
+      // Escape does the first that applies: the link fallback, the render, the object selection (R9.2).
       escape: () => {
-        if (linkFallback) setLinkFallback(null);
-        else engine.backToEdit();
+        switch (escapeTarget({ linkFallback: linkFallback !== null, renderPhase: engine.getStatus().phase, selection: engine.getSelection() })) {
+          case 'linkFallback':
+            setLinkFallback(null);
+            break;
+          case 'render':
+            engine.backToEdit();
+            break;
+          case 'selection':
+            engine.setSelection(null);
+            break;
+        }
       },
-      tool: setTool,
+      // A tool key picks the tool and brings the Land page back, where the tool is (R9.3).
+      tool: (t) => {
+        setTool(t);
+        actions.onLeftPage('land');
+      },
+      // Delete and Backspace remove the selected object, only on the Objects page (R9.1).
+      deleteObject: () => {
+        if (objectMode && engine.getSelection() !== null) actions.onDeleteObject();
+      },
       brushSize: (d) => setBrushRadius((r) => Math.min(BRUSH_RADIUS_MAX, Math.max(BRUSH_RADIUS_MIN, r + d))),
       undo: undoKeepingView,
       redo: redoKeepingView,
@@ -213,7 +286,7 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
         id,
         label: TERRAIN_PRESETS[id].label,
         description: TERRAIN_PRESETS[id].description,
-        note: PRESET_LOOKS[id]?.note,
+        note: PRESET_LOOKS[id]?.note ?? PRESET_DEFAULT_NOTE,
         thumbnail: thumbs[id],
       })),
     }),
@@ -239,6 +312,16 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     () => (frameFit ? { x: frameFit.x, y: frameFit.y, w: frameFit.w, h: frameFit.h } : null),
     [frameFit],
   );
+  const objectsModel = useMemo<ObjectsModel>(
+    () => ({
+      objects: scene.objects,
+      selected: selection,
+      kinds: OBJECT_KIND_OPTIONS,
+      materials: OBJECT_MATERIAL_OPTIONS,
+      max: OBJECT_COUNT_MAX,
+    }),
+    [scene.objects, selection],
+  );
   const viewModel = useMemo(
     () => ({ yaw: camera.yaw, pitch: camera.pitch, distance: camera.distance, previewScale }),
     [camera.yaw, camera.pitch, camera.distance, previewScale],
@@ -257,6 +340,9 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     linkFallback,
     previewMs,
     frame,
+    leftPage,
+    objects: objectsModel,
+    objectsPreparing,
   };
 
   return <Studio model={model} actions={actions} viewport={<CanvasHost canvas={engine.canvas} />} />;

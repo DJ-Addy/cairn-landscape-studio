@@ -10,7 +10,7 @@ import {
   HEIGHTMAP_SIZE,
 } from '../scene/constants';
 import { frameFit, type FrameFit } from '../scene/math';
-import type { BrushMode, DirtyRect, Scene } from '../scene/types';
+import type { DirtyRect, Scene } from '../scene/types';
 import { FinalJob, type JobHost, type RenderJob, type RenderProgress } from './finalJob';
 import { checkProgram, checkShader, createProgram, createShader, createTarget, deleteTarget, Program, toHalf, type Target } from './gl';
 import { NOISE_SIZE, noiseTexels } from './noise';
@@ -19,14 +19,16 @@ import {
   compositeFragmentSource,
   FINAL_QUALITY,
   fullscreenVertexSource,
+  OBJECT_QUERIES,
   PREVIEW_QUALITY,
   sceneFragmentSource,
   type Quality,
 } from './shaders';
+import { seatObjects } from './objectUniforms';
 import { applyBrushUniforms, applySceneUniforms, buildSceneUniforms, type BrushCursor, type SceneUniforms } from './uniforms';
 
 export type { RenderJob, RenderProgress, RenderResult } from './finalJob';
-export type { BrushCursor } from './uniforms';
+export type { BrushCursor, CursorMode } from './uniforms';
 export type { FrameFit } from '../scene/math';
 
 export interface FinalRenderOptions {
@@ -34,6 +36,11 @@ export interface FinalRenderOptions {
   height?: number;
   samples?: number;
   onProgress?: (p: RenderProgress) => void;
+  /**
+   * Render-test only: when the job completes, read the float accumulation target back once and
+   * report how many values are not finite in RenderResult.nonFinite (objects spec R4.10).
+   */
+  checkFinite?: boolean;
   /**
    * Cairn extension: time budget for the whole job, in active render time (time while the page
    * is hidden does not count; see FinalJob). Refinement samples that would not fit are dropped.
@@ -48,6 +55,13 @@ export type RendererMode = 'preview' | 'rendering' | 'result';
 export const DEFAULT_PREVIEW_SCALE = 0.75;
 /** Cap on preview pixels so high-DPI screens keep their frame rate. */
 const MAX_PREVIEW_PIXELS = 1_150_000;
+/**
+ * The cap while the objects program draws: the worst case (12 of the largest chrome and glass
+ * objects) costs about 34 ms per million pixels on the integrated AMD GPU, so a large or high-DPI
+ * window capped at 1.15 M pixels fell to 36.7 ms a frame. 0.75 M keeps it near the 25 ms it
+ * takes at 1440 x 900 at the default scale, inside the 33 ms budget.
+ */
+const MAX_PREVIEW_PIXELS_OBJECTS = 750_000;
 const DEFAULT_TIME_BUDGET_MS = 18_000;
 /** Aspect of the final render, which the preview frames for (see frameFit). */
 const FINAL_ASPECT = FINAL_RENDER_WIDTH / FINAL_RENDER_HEIGHT;
@@ -79,6 +93,14 @@ interface PendingProgram {
   program: WebGLProgram;
 }
 
+/**
+ * The four scene programs, all from one source (sceneFragmentSource): preview and final, each
+ * plain (#define OBJECTS 0, a scene without objects) and with objects. The plain preview is
+ * compiled at start-up; the others compile in the background after the first frame (or, without
+ * KHR_parallel_shader_compile, blocking the first time they are needed).
+ */
+type LazyProgram = 'final' | 'previewObjects' | 'finalObjects';
+
 interface Gpu {
   vao: WebGLVertexArrayObject;
   fullscreenVs: WebGLShader;
@@ -87,6 +109,12 @@ interface Gpu {
   blocks: Program;
   final: Program | null;
   finalPending: PendingProgram | null;
+  previewObjects: Program | null;
+  previewObjectsPending: PendingProgram | null;
+  finalObjects: Program | null;
+  finalObjectsPending: PendingProgram | null;
+  /** Programs whose compile or link failed: the renderer draws without objects instead. */
+  failed: Set<LazyProgram>;
   heightTex: WebGLTexture;
   noiseTex: WebGLTexture;
   heightFormat: 'r32f' | 'r16f';
@@ -117,7 +145,12 @@ export class CairnRenderer {
   private scene: Scene | null = null;
   private uniforms: SceneUniforms | null = null;
   private uniformsVersion = 0;
-  private previewUniformsVersion = -1;
+  /** The uniforms version each preview program last received. */
+  private programVersions = new WeakMap<Program, number>();
+  /** The scene has objects and the latest preview frame was drawn without them. */
+  private objectsWaiting = false;
+  /** The Objects page has been opened: compile both objects programs first (warmPrograms). */
+  private objectsWanted = false;
   private heights: Float32Array | null = null;
   private maxHeight = HEIGHT_SCALE;
   private halfStaging: Uint16Array | null = null;
@@ -154,6 +187,7 @@ export class CairnRenderer {
   setHeightmap(h: Float32Array): void {
     this.heights = h;
     this.maxHeight = heightBound(h);
+    this.seatObjects();
     const gpu = this.gpu;
     if (!gpu || this.gl.isContextLost()) return;
     this.uploadHeights(gpu.heightTex, gpu.heightFormat, h, { x0: 0, y0: 0, x1: HEIGHTMAP_SIZE, y1: HEIGHTMAP_SIZE });
@@ -162,6 +196,7 @@ export class CairnRenderer {
   updateHeightmap(h: Float32Array, rect: DirtyRect): void {
     this.heights = h;
     this.maxHeight = heightBound(h);
+    this.seatObjects();
     const gpu = this.gpu;
     if (!gpu || this.gl.isContextLost()) return;
     const r = {
@@ -179,10 +214,24 @@ export class CairnRenderer {
     this.scene = scene;
     this.uniforms = buildSceneUniforms(scene);
     this.uniformsVersion++;
+    this.seatObjects();
   }
 
-  setBrushCursor(c: { u: number; v: number; radius: number; mode: BrushMode } | null): void {
-    this.brush = c ? { u: c.u, v: c.v, radius: c.radius, mode: c.mode } : null;
+  /**
+   * Seats the scene's objects on the live heights (their base heights in uObj), in a new
+   * uniforms object, so a final render that is running keeps the ones it froze. Nothing to do
+   * for a scene without objects.
+   */
+  private seatObjects(): void {
+    const u = this.uniforms;
+    if (!u || u.objCount === 0 || !this.heights) return;
+    this.uniforms = { ...u, obj: seatObjects(u.obj, u.objCount, this.heights) };
+    this.uniformsVersion++;
+  }
+
+  /** The ring on the ground in the live preview (never in the final render): a brush, or the selected object ('select'). */
+  setBrushCursor(c: BrushCursor | null): void {
+    this.brush = c ? { u: c.u, v: c.v, radius: c.radius, mode: c.mode, y: c.y } : null;
   }
 
   setPreviewScale(scale: number): void {
@@ -240,9 +289,19 @@ export class CairnRenderer {
       return;
     }
 
+    // The objects program once it is linked (never for the very first frame, so the lit terrain
+    // comes up without waiting for object code); until then the plain one, and objectsPending().
+    // An objects program that failed to build never comes: the frame without objects is final,
+    // so nothing is pending (or the engine would redraw it every frame for ever).
+    const wantObjects = this.uniforms.objCount > 0;
+    let p = gpu.preview;
+    if (wantObjects && this.framesDrawn > 0) p = this.sceneProgram(gpu, PREVIEW_QUALITY, true) ?? p;
+    this.objectsWaiting = wantObjects && p === gpu.preview && !gpu.failed.has('previewObjects');
+
     let scale = override ? Math.min(Math.max(opts!.scale!, 0.25), 1) : this.previewScale;
     const pixels = cw * ch * scale * scale;
-    if (pixels > MAX_PREVIEW_PIXELS) scale *= Math.sqrt(MAX_PREVIEW_PIXELS / pixels);
+    const cap = p === gpu.preview ? MAX_PREVIEW_PIXELS : MAX_PREVIEW_PIXELS_OBJECTS;
+    if (pixels > cap) scale *= Math.sqrt(cap / pixels);
     const pw = Math.max(1, Math.round(cw * scale));
     const ph = Math.max(1, Math.round(ch * scale));
     let target = gpu.previewTarget;
@@ -250,12 +309,10 @@ export class CairnRenderer {
       deleteTarget(gl, target);
       target = gpu.previewTarget = createTarget(gl, pw, ph, gl.RGBA8, gl.LINEAR);
     }
-
-    const p = gpu.preview;
     p.use();
-    if (this.previewUniformsVersion !== this.uniformsVersion) {
+    if (this.programVersions.get(p) !== this.uniformsVersion) {
       applySceneUniforms(p, this.uniforms);
-      this.previewUniformsVersion = this.uniformsVersion;
+      this.programVersions.set(p, this.uniformsVersion);
     }
     applyBrushUniforms(p, this.brush);
     // Widen the camera so the final render's frame rect inside the canvas shows exactly the
@@ -290,10 +347,46 @@ export class CairnRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     this.framesDrawn++;
-    // Compile the final-quality program in the background once the first frame is up.
-    if (this.framesDrawn === 1 && gpu.parallel && !gpu.final && !gpu.finalPending) {
-      gpu.finalPending = this.startFinalCompile();
-    }
+    this.warmPrograms(gpu);
+  }
+
+  /**
+   * True while any scene program is still compiling in the background (it also keeps the queue
+   * of background compiles moving). Render-test waits for it before a benchmark, so the frame
+   * times are not measured against a compile running on the same GPU process.
+   */
+  compilesPending(): boolean {
+    const gpu = this.gpu;
+    if (!gpu || this.gl.isContextLost()) return false;
+    this.warmPrograms(gpu);
+    const gl = this.gl;
+    const pending = [gpu.finalPending, gpu.previewObjectsPending, gpu.finalObjectsPending];
+    if (!gpu.parallel) return false;
+    return pending.some((p) => !!p && !gl.getProgramParameter(p.program, gpu.parallel!.COMPLETION_STATUS_KHR));
+  }
+
+  /**
+   * True while the scene has objects but the latest preview frame was drawn without them (the
+   * objects program is still compiling). Render-test and the e2e checks wait on it.
+   */
+  objectsPending(): boolean {
+    return this.objectsWaiting && !!this.uniforms && this.uniforms.objCount > 0;
+  }
+
+  /**
+   * Non-blocking: true when objects are pending and the objects preview program can now draw
+   * them (or has failed: the next frame finds that out, draws without them and clears
+   * objectsPending, so this is true once, not every frame), so the caller should draw a preview
+   * frame. Also keeps the background compiles moving.
+   */
+  pollObjects(): boolean {
+    const gpu = this.gpu;
+    if (!gpu || !this.objectsPending() || this.gl.isContextLost()) return false;
+    this.warmPrograms(gpu);
+    if (gpu.previewObjects || gpu.failed.has('previewObjects')) return true;
+    const pending = gpu.previewObjectsPending;
+    if (!pending) return false;
+    return !gpu.parallel || !!this.gl.getProgramParameter(pending.program, gpu.parallel.COMPLETION_STATUS_KHR);
   }
 
   // ------------------------------------------------------------------ final render
@@ -318,13 +411,20 @@ export class CairnRenderer {
 
     let job: FinalJob;
     try {
-      if (!gpu.final && !gpu.finalPending) gpu.finalPending = this.startFinalCompile();
-      job = new FinalJob(this.jobHost(gpu), new Float32Array(this.heights), this.uniforms, this.maxHeight, {
+      // The program follows the frozen scene: with objects, the objects final program.
+      const objects = this.uniforms.objCount > 0;
+      this.startSceneCompile(gpu, FINAL_QUALITY, objects);
+      // Still compiling (a first render with objects on a cold shader cache): the job shows the
+      // frozen preview frame in the render's frame until it can start, so draw one now without
+      // the brush or selection ring (the caller has cleared it).
+      if (gpu.parallel && !this.sceneProgram(gpu, FINAL_QUALITY, objects)) this.renderPreview();
+      job = new FinalJob(this.jobHost(gpu, objects), new Float32Array(this.heights), this.uniforms, this.maxHeight, {
         width,
         height,
         samples,
         timeBudgetMs,
         onProgress: opts.onProgress,
+        checkFinite: opts.checkFinite,
       });
     } catch (err) {
       console.error('[cairn] could not start the final render', err);
@@ -371,11 +471,11 @@ export class CairnRenderer {
     if (job) job.dispose(contextLost);
   }
 
-  private jobHost(gpu: Gpu): JobHost {
+  private jobHost(gpu: Gpu, objects: boolean): JobHost {
     const gl = this.gl;
     return {
       gl,
-      finalProgram: () => this.finalProgram(gpu),
+      finalProgram: () => this.sceneProgram(gpu, FINAL_QUALITY, objects),
       blocksProgram: gpu.blocks,
       compositeProgram: gpu.composite,
       vao: gpu.vao,
@@ -403,26 +503,94 @@ export class CairnRenderer {
     };
   }
 
-  /** The final program once linked; null while a parallel compile is still running. */
-  private finalProgram(gpu: Gpu): Program | null {
-    if (gpu.final) return gpu.final;
+  /**
+   * The scene program for a quality and an OBJECTS value once it is linked; null while a parallel
+   * compile is still running (the caller draws without it, or waits). Without the parallel
+   * extension it compiles, blocking, the first time it is asked for. The plain final program
+   * throws on a compile or link failure (FinalJob gives up cleanly); an objects program that
+   * fails is logged (checkShader) and stands in for by the plain program of its mode, so the
+   * studio keeps drawing, without objects.
+   */
+  private sceneProgram(gpu: Gpu, q: Quality, objects: boolean): Program | null {
+    if (!q.final && !objects) return gpu.preview;
+    const key = lazyKey(q, objects);
+    const ready = gpu[key];
+    if (ready) return ready;
+    if (gpu.failed.has(key)) return q.final ? this.sceneProgram(gpu, q, false) : gpu.preview;
     const gl = this.gl;
-    const pending = gpu.finalPending ?? (gpu.finalPending = this.startFinalCompile());
+    const pending = this.startSceneCompile(gpu, q, objects);
     if (gpu.parallel && !gl.getProgramParameter(pending.program, gpu.parallel.COMPLETION_STATUS_KHR)) return null;
-    checkShader(gl, pending.fs, sceneFragmentSource(FINAL_QUALITY), 'final scene');
-    checkProgram(gl, pending.program, 'final scene');
+    const label = programLabel(q, objects);
+    try {
+      checkShader(gl, pending.fs, sceneFragmentSource(q, objects), label);
+      checkProgram(gl, pending.program, label);
+    } catch (err) {
+      if (!objects) throw err;
+      gpu.failed.add(key);
+      gl.deleteProgram(pending.program);
+      gl.deleteShader(pending.fs);
+      gpu[pendingKey(key)] = null;
+      return q.final ? this.sceneProgram(gpu, q, false) : gpu.preview;
+    }
     gl.deleteShader(pending.fs);
-    gpu.final = this.setupSceneProgram(new Program(gl, pending.program), FINAL_QUALITY);
-    gpu.finalPending = null;
-    return gpu.final;
+    const program = this.setupSceneProgram(new Program(gl, pending.program), q);
+    gpu[key] = program;
+    gpu[pendingKey(key)] = null;
+    return program;
   }
 
-  private startFinalCompile(): PendingProgram {
+  /** Starts compiling a lazily built scene program (non-blocking with the parallel extension); returns the pending one. */
+  private startSceneCompile(gpu: Gpu, q: Quality, objects: boolean): PendingProgram {
+    const key = lazyKey(q, objects);
+    const existing = gpu[pendingKey(key)];
+    if (existing) return existing;
     const gl = this.gl;
-    const gpu = this.gpu!;
-    const fs = createShader(gl, gl.FRAGMENT_SHADER, sceneFragmentSource(FINAL_QUALITY), 'final scene', false);
-    const program = createProgram(gl, gpu.fullscreenVs, fs, 'final scene', false);
-    return { vs: gpu.fullscreenVs, fs, program };
+    const label = programLabel(q, objects);
+    const fs = createShader(gl, gl.FRAGMENT_SHADER, sceneFragmentSource(q, objects), label, false);
+    const program = createProgram(gl, gpu.fullscreenVs, fs, label, false);
+    const pending = { vs: gpu.fullscreenVs, fs, program };
+    gpu[pendingKey(key)] = pending;
+    return pending;
+  }
+
+  /**
+   * Background compiles after the first frame (parallel extension only). The driver compiles
+   * programs side by side (integrated AMD GPU, ANGLE D3D11, Nov 29: the two objects programs
+   * together took 7.1-7.6 s and 7.1-8.2 s, against 6.3-6.5 s and 12.5-12.8 s one after the other),
+   * but compiles running alongside a final render slow it down (started all at once after the
+   * first frame, the default render pressed 2 s after load took 5.5-11.8 s instead of 4.2-4.4 s).
+   * So:
+   * - while the scene has objects, or the Objects page has been opened (prepareObjects), both
+   *   objects programs compile together, and the plain final after them;
+   * - otherwise (the judge path) the plain final compiles alone first, then the objects preview
+   *   and the objects final, one at a time.
+   */
+  private warmPrograms(gpu: Gpu): void {
+    if (!gpu.parallel || this.framesDrawn < 1) return;
+    const gl = this.gl;
+    const busy = (p: PendingProgram | null) => !!p && !gl.getProgramParameter(p.program, gpu.parallel!.COMPLETION_STATUS_KHR);
+    const need = (key: LazyProgram) => !gpu[key] && !gpu[pendingKey(key)] && !gpu.failed.has(key);
+    if (this.objectsWanted || (!!this.uniforms && this.uniforms.objCount > 0)) {
+      if (need('previewObjects')) this.startSceneCompile(gpu, PREVIEW_QUALITY, true);
+      if (need('finalObjects')) this.startSceneCompile(gpu, FINAL_QUALITY, true);
+      if (!busy(gpu.previewObjectsPending) && !busy(gpu.finalObjectsPending) && need('final')) {
+        this.startSceneCompile(gpu, FINAL_QUALITY, false);
+      }
+      return;
+    }
+    if (need('final')) this.startSceneCompile(gpu, FINAL_QUALITY, false);
+    if (busy(gpu.finalPending)) return;
+    if (need('previewObjects')) this.startSceneCompile(gpu, PREVIEW_QUALITY, true);
+    else if (!busy(gpu.previewObjectsPending) && need('finalObjects')) this.startSceneCompile(gpu, FINAL_QUALITY, true);
+  }
+
+  /**
+   * The Objects page is open: objects are about to be added, so start both objects programs now
+   * (from the next preview frame on) instead of after the plain final program.
+   */
+  prepareObjects(): void {
+    this.objectsWanted = true;
+    if (this.gpu && !this.gl.isContextLost()) this.warmPrograms(this.gpu);
   }
 
   private setupSceneProgram(p: Program, q: Quality): Program {
@@ -434,6 +602,9 @@ export class CairnRenderer {
     gl.uniform4i(p.loc('uOctaves'), q.cloudOctaves, q.bumpOctaves, 3, 4);
     gl.uniform2i(p.loc('uTaps'), q.aoTaps, q.refineSteps);
     gl.uniform1i(p.loc('uSlots'), 2);
+    // Objects programs only (a null location is ignored): per-candidate trace, shadow and glass
+    // far-side budgets, and the object queries per pixel (renderScene's query loop).
+    gl.uniform4i(p.loc('uObjSteps'), q.objSteps, q.objShadowSteps, q.glassSteps, OBJECT_QUERIES);
     return p;
   }
 
@@ -460,6 +631,29 @@ export class CairnRenderer {
     const vh = Math.max(1, Math.round(fit.h));
     const vx = Math.round((cw - vw) / 2);
     const vy = Math.round((ch - vh) / 2);
+    const still = gpu.previewTarget;
+    if (job.stage === 'preparing' && still) {
+      // Waiting for the program: the frozen preview's frame rect, which shows exactly the view
+      // the render will draw (frameFit), where the render will resolve. Never a black frame.
+      const kx = still.width / cw;
+      const ky = still.height / ch;
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, still.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+      gl.blitFramebuffer(
+        Math.round(vx * kx),
+        Math.round(vy * ky),
+        Math.round((vx + vw) * kx),
+        Math.round((vy + vh) * ky),
+        vx,
+        vy,
+        vx + vw,
+        vy + vh,
+        gl.COLOR_BUFFER_BIT,
+        gl.LINEAR,
+      );
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return;
+    }
     gl.viewport(vx, vy, vw, vh);
 
     const p = gpu.composite;
@@ -541,6 +735,11 @@ export class CairnRenderer {
       blocks,
       final: null,
       finalPending: null,
+      previewObjects: null,
+      previewObjectsPending: null,
+      finalObjects: null,
+      finalObjectsPending: null,
+      failed: new Set(),
       heightTex,
       noiseTex,
       heightFormat,
@@ -556,10 +755,13 @@ export class CairnRenderer {
     gpu.preview.dispose();
     gpu.composite.dispose();
     gpu.blocks.dispose();
-    gpu.final?.dispose();
-    if (gpu.finalPending) {
-      gl.deleteProgram(gpu.finalPending.program);
-      gl.deleteShader(gpu.finalPending.fs);
+    for (const key of ['final', 'previewObjects', 'finalObjects'] as const) {
+      gpu[key]?.dispose();
+      const pending = gpu[pendingKey(key)];
+      if (pending) {
+        gl.deleteProgram(pending.program);
+        gl.deleteShader(pending.fs);
+      }
     }
     gl.deleteShader(gpu.fullscreenVs);
     gl.deleteTexture(gpu.heightTex);
@@ -633,7 +835,7 @@ export class CairnRenderer {
     if (this.disposed) return;
     try {
       this.gpu = this.createGpu();
-      this.previewUniformsVersion = -1;
+      this.programVersions = new WeakMap();
       this.framesDrawn = 0;
     } catch (err) {
       console.error('[cairn] could not restore the WebGL context', err);
@@ -653,6 +855,18 @@ export class CairnRenderer {
     if (!job) this._mode = 'preview';
     this.renderPreview();
   };
+}
+
+function lazyKey(q: Quality, objects: boolean): LazyProgram {
+  return q.final ? (objects ? 'finalObjects' : 'final') : 'previewObjects';
+}
+
+function pendingKey(key: LazyProgram): 'finalPending' | 'previewObjectsPending' | 'finalObjectsPending' {
+  return key === 'final' ? 'finalPending' : key === 'previewObjects' ? 'previewObjectsPending' : 'finalObjectsPending';
+}
+
+function programLabel(q: Quality, objects: boolean): string {
+  return `${q.final ? 'final' : 'preview'}${objects ? ' objects' : ''} scene`;
 }
 
 /** World-space top of the terrain box: the highest texel plus a hair. */

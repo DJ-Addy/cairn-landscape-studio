@@ -24,6 +24,23 @@ export const SKY_PRESET_IDS: readonly SkyPresetId[] = ['clear', 'dusk', 'storm',
 export type MaterialId = 'alpine' | 'sandstone' | 'basalt' | 'tundra' | 'moonstone';
 export const MATERIAL_IDS: readonly MaterialId[] = ['alpine', 'sandstone', 'basalt', 'tundra', 'moonstone'];
 
+/**
+ * Primitive objects (objects spec). Kinds and finishes are ids; their labels live in
+ * src/objects (shapes.ts, materials.ts), never in the scene.
+ */
+export type ObjectKind = 'sphere' | 'cube' | 'cylinder' | 'cone' | 'torus' | 'cairn';
+export const OBJECT_KINDS: readonly ObjectKind[] = ['sphere', 'cube', 'cylinder', 'cone', 'torus', 'cairn'];
+
+export type ObjectMaterialId = 'mirrorChrome' | 'clearGlass' | 'gold' | 'polishedStone' | 'matteClay' | 'checker';
+export const OBJECT_MATERIAL_IDS: readonly ObjectMaterialId[] = [
+  'mirrorChrome',
+  'clearGlass',
+  'gold',
+  'polishedStone',
+  'matteClay',
+  'checker',
+];
+
 export type BrushMode = 'raise' | 'lower' | 'smooth';
 export const BRUSH_MODES: readonly BrushMode[] = ['raise', 'lower', 'smooth'];
 
@@ -116,6 +133,25 @@ export interface CameraState {
   fov: number; // vertical field of view, [CAMERA_FOV_MIN, CAMERA_FOV_MAX]
 }
 
+/**
+ * One placed object. Key order is the link's byte order: never reorder or rename a key
+ * (GOLDEN_OBJECTS_PAYLOAD in serialize.test.ts pins them).
+ */
+export interface SceneObject {
+  kind: ObjectKind;
+  material: ObjectMaterialId;
+  /** Terrain uv [0, 1] on the 0.001 grid; world x = 2u - 1. */
+  u: number;
+  /** Terrain uv [0, 1] on the 0.001 grid; world z = 2v - 1. */
+  v: number;
+  /** World units above the terrain under (u, v), [OBJECT_LIFT_MIN, OBJECT_LIFT_MAX], 0.001 grid. */
+  lift: number;
+  /** World units, [OBJECT_SIZE_MIN, OBJECT_SIZE_MAX], 0.001 grid (a sphere's radius). */
+  size: number;
+  /** Turn about the vertical axis in degrees [0, 360), 0.1 grid; same sense as the camera yaw. */
+  yaw: number;
+}
+
 export interface Scene {
   v: typeof SCENE_VERSION;
   terrain: TerrainState;
@@ -123,6 +159,12 @@ export interface Scene {
   material: MaterialState;
   water: WaterState;
   camera: CameraState;
+  /**
+   * Placed objects, at most OBJECT_COUNT_MAX, in draw order. Always present in memory ([] in
+   * DEFAULT_SCENE; normalizeScene fills it for older links); a share link leaves it out while
+   * it is empty, so scenes without objects keep their original link (see encodeScene).
+   */
+  objects: SceneObject[];
 }
 
 /** Axis-aligned rectangle of heightmap texels that changed (inclusive min, exclusive max). */

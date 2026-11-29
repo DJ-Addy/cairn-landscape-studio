@@ -3,7 +3,16 @@
  * terrain or store modules: the app layer (src/app) maps those into these plain shapes,
  * and the dev gallery (ui-lab.html) feeds them mock data.
  */
-import type { AtmosphereState, MaterialId, SkyPresetId, SunState, TerrainPresetId } from '../scene/types';
+import type {
+  AtmosphereState,
+  MaterialId,
+  ObjectKind,
+  ObjectMaterialId,
+  SceneObject,
+  SkyPresetId,
+  SunState,
+  TerrainPresetId,
+} from '../scene/types';
 
 export type Tool = 'orbit' | 'raise' | 'lower' | 'smooth';
 export const TOOLS: readonly Tool[] = ['orbit', 'raise', 'lower', 'smooth'];
@@ -82,7 +91,7 @@ export interface ViewModel {
   previewScale: PreviewScale;
 }
 
-export type RenderStage = 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
+export type RenderStage = 'preparing' | 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
 
 export type RenderStatus =
   | { phase: 'idle' }
@@ -93,6 +102,8 @@ export type RenderStatus =
       samples: number;
       targetSamples: number;
       elapsedMs: number;
+      /** The frozen scene has objects (the 'preparing' stage then waits for their program). */
+      objects?: boolean;
     }
   | {
       phase: 'result';
@@ -101,6 +112,34 @@ export type RenderStatus =
       samples: number;
       elapsedMs: number;
     };
+
+/** The left rack's two pages: Land (the Terrain and Sculpt slabs) and Objects (objects spec R6.1). */
+export type LeftPage = 'land' | 'objects';
+
+export interface ObjectKindOption {
+  id: ObjectKind;
+  label: string;
+  /** Turning it changes how it looks; a sphere, cylinder or cone gets no Turn slider (unless Checker). */
+  turns: boolean;
+}
+
+export interface ObjectMaterialOption {
+  id: ObjectMaterialId;
+  label: string;
+  /** CSS background that reads as a lit sphere of this finish. */
+  swatch: string;
+}
+
+export interface ObjectsModel {
+  /** The placed objects, in draw order; a chip's index is the object's index. */
+  objects: readonly SceneObject[];
+  /** The index of the selected object, or null. */
+  selected: number | null;
+  kinds: readonly ObjectKindOption[];
+  materials: readonly ObjectMaterialOption[];
+  /** OBJECT_COUNT_MAX: the add sockets and Duplicate turn off at this many. */
+  max: number;
+}
 
 export interface HistoryModel {
   canUndo: boolean;
@@ -140,6 +179,14 @@ export interface StudioModel {
   previewMs: number | null;
   /** The final render's frame in the viewport, for the frame guides (none before layout). */
   frame?: FrameRect | null;
+  /** Which page the left rack shows. */
+  leftPage: LeftPage;
+  objects: ObjectsModel;
+  /**
+   * The scene has objects the live preview cannot draw yet: their shader program is still
+   * compiling (the first visit, a few seconds). The viewport says so instead of looking broken.
+   */
+  objectsPreparing?: boolean;
 }
 
 export interface StudioActions {
@@ -172,4 +219,17 @@ export interface StudioActions {
   onUndo(): void;
   onRedo(): void;
   onDismissLinkFallback(): void;
+  /** Switch the left rack between Land and Objects (leaving Objects clears the selection). */
+  onLeftPage(page: LeftPage): void;
+  /** Add an object of this kind where the frame's centre meets the land, and select it. */
+  onAddObject(kind: ObjectKind): void;
+  onSelectObject(index: number | null): void;
+  onDuplicateObject(): void;
+  onDeleteObject(): void;
+  /** The selected object's finish: one undo step. */
+  onObjectMaterial(id: ObjectMaterialId): void;
+  /** Size, Lift and Turn of the selected object: a whole drag is one undo step (onSliderCommit ends it). */
+  onObjectSize(size: number): void;
+  onObjectLift(lift: number): void;
+  onObjectTurn(yaw: number): void;
 }

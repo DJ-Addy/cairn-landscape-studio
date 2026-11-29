@@ -3,9 +3,23 @@ import fc from 'fast-check';
 import { assembleShader, toHalf } from './gl';
 import { jitter } from './finalJob';
 import { buildSceneUniforms, cloudAltitudeScale, effectiveCloudCover, OVERCAST_COVER, overcastLight } from './uniforms';
-import { HEIGHT_SCALE } from '../scene/constants';
+import { OBJ_FLOATS, OBJ_MAT_FLOATS, OBJECT_MATERIAL_DATA, packObjects, seatObjects } from './objectUniforms';
+import { FINAL_QUALITY, PREVIEW_QUALITY, sceneFragmentSource } from './shaders';
+import {
+  HEIGHT_SCALE,
+  OBJECT_COUNT_MAX,
+  OBJECT_LIFT_MAX,
+  OBJECT_LIFT_MIN,
+  OBJECT_SIZE_MAX,
+  OBJECT_SIZE_MIN,
+} from '../scene/constants';
 import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from '../scene/defaults';
-import { MATERIAL_IDS, SKY_PRESET_IDS } from '../scene/types';
+import { MATERIAL_IDS, OBJECT_KINDS, OBJECT_MATERIAL_IDS, SKY_PRESET_IDS, type SceneObject } from '../scene/types';
+import { normalizeScene } from '../scene/validate';
+import { OBJECT_MATERIALS } from '../objects/materials';
+import { objectOrigin } from '../objects/sdf';
+import { buildHeightmap } from '../terrain';
+import { OBJECT_SHAPES } from '../objects/shapes';
 import { SKY_PRESETS } from '../sky/presets';
 import { MATERIALS } from '../materials/materials';
 
@@ -184,6 +198,133 @@ describe('render helpers', () => {
     // A deck already near overcast (Storm) loses little; an open one (Clear) loses most of its sun.
     expect(overcastLight(SKY_PRESETS.storm.clouds.cover, 1).direct).toBeGreaterThan(0.85);
     expect(overcastLight(SKY_PRESETS.clear.clouds.cover, 1).direct).toBeLessThan(0.5);
+  });
+
+  it('packObjects lays out x = 2u - 1, z = 2v - 1, lift, size, kind, material, cos and sin of yaw, and the bound', () => {
+    const objs: SceneObject[] = [
+      { kind: 'torus', material: 'gold', u: 0.25, v: 0.75, lift: 0.05, size: 0.2, yaw: 90 },
+      { kind: 'cairn', material: 'checker', u: 1, v: 0, lift: -0.1, size: 0.02, yaw: 0 },
+    ];
+    const p = packObjects(objs);
+    expect(p).toHaveLength(OBJECT_COUNT_MAX * OBJ_FLOATS);
+    const a = Array.from(p.subarray(0, OBJ_FLOATS));
+    const close = (got: number[], want: number[]) => want.forEach((w, i) => expect(got[i], String(i)).toBeCloseTo(w, 6));
+    close(a, [-0.5, 0.5, 0.05, 0.2, 4, 2, 0, 1, 1.25 * 0.2, 1.25 * 0.2, 0, 0]);
+    const b = Array.from(p.subarray(OBJ_FLOATS, 2 * OBJ_FLOATS));
+    close(b, [1, -1, -0.1, 0.02, 5, 5, 1, 0, 0.9 * 0.02, 1 * 0.02, 0, 0]);
+    // Unused slots are zero.
+    expect(Array.from(p.subarray(2 * OBJ_FLOATS)).every((x) => x === 0)).toBe(true);
+  });
+
+  it('seatObjects reads each base height from the heights as objectOrigin does, in a new array', () => {
+    const heights = buildHeightmap(DEFAULT_SCENE.terrain);
+    const objs: SceneObject[] = [
+      { kind: 'sphere', material: 'mirrorChrome', u: 0.619, v: 0.541, lift: 0.05, size: 0.1, yaw: 0 },
+      { kind: 'cube', material: 'gold', u: 0.5, v: 0.5, lift: -0.02, size: 0.2, yaw: 30 },
+      { kind: 'cone', material: 'checker', u: 1, v: 0, lift: 0, size: 0.4, yaw: 0 },
+    ];
+    const packed = packObjects(objs);
+    const seated = seatObjects(packed, objs.length, heights);
+    expect(seated).not.toBe(packed);
+    expect(packed[10]).toBe(0); // packObjects alone leaves the base for the renderer
+    objs.forEach((o, i) => {
+      const at = i * OBJ_FLOATS;
+      // The shader's origin: base height plus lift.
+      expect(seated[at + 10] + seated[at + 2]).toBeCloseTo(objectOrigin(heights, o)[1], 5);
+      expect(Array.from(seated.subarray(at, at + 10))).toEqual(Array.from(packed.subarray(at, at + 10)));
+    });
+    expect(seated[10]).toBeGreaterThan(0.3); // the sphere sits on the default terrain's peak
+    expect(seated[2 * OBJ_FLOATS + 10]).toBe(0); // the tile's corner fades to the ground plane
+    expect(Array.from(seated.subarray(objs.length * OBJ_FLOATS)).every((x) => x === 0)).toBe(true);
+  });
+
+  it('packObjects gives finite values for every kind, material and boundary value', () => {
+    for (const kind of OBJECT_KINDS) {
+      for (const material of OBJECT_MATERIAL_IDS) {
+        for (const [u, v, lift, size, yaw] of [
+          [0, 0, OBJECT_LIFT_MIN, OBJECT_SIZE_MIN, 0],
+          [1, 1, OBJECT_LIFT_MAX, OBJECT_SIZE_MAX, 359.9],
+        ]) {
+          const p = packObjects([{ kind, material, u, v, lift, size, yaw }]);
+          expect(Array.from(p).every(Number.isFinite), `${kind} ${material}`).toBe(true);
+          expect(p[9]).toBeCloseTo(OBJECT_SHAPES[kind].bound.r * size, 6);
+        }
+      }
+    }
+  });
+
+  it('the object material data follows OBJECT_MATERIALS, four vec4 per material', () => {
+    expect(OBJECT_MATERIAL_DATA).toHaveLength(OBJECT_MATERIAL_IDS.length * OBJ_MAT_FLOATS);
+    OBJECT_MATERIAL_IDS.forEach((id, m) => {
+      const d = OBJECT_MATERIALS[id];
+      const row = Array.from(OBJECT_MATERIAL_DATA.subarray(m * OBJ_MAT_FLOATS, (m + 1) * OBJ_MAT_FLOATS));
+      const want = [...d.albedo, d.spec, ...d.albedo2, d.gloss, ...d.tint, d.mirror, d.glass ? 1 : 0, d.ior, d.checker ? 1 : 0, 0];
+      want.forEach((w, i) => expect(row[i], `${id} ${i}`).toBeCloseTo(w, 6));
+    });
+  });
+
+  it('builds finite uniforms with 0 to 12 objects of any kind, material and placement', () => {
+    const raw = fc.record({
+      kind: fc.constantFrom(...OBJECT_KINDS),
+      material: fc.constantFrom(...OBJECT_MATERIAL_IDS),
+      u: fc.double({ min: -1, max: 2, noNaN: true }),
+      v: fc.double({ min: -1, max: 2, noNaN: true }),
+      lift: fc.double({ min: -1, max: 1, noNaN: true }),
+      size: fc.double({ min: 0, max: 1, noNaN: true }),
+      yaw: fc.double({ min: -720, max: 720, noNaN: true }),
+    });
+    fc.assert(
+      fc.property(fc.array(raw, { maxLength: 14 }), fc.constantFrom(...SKY_PRESET_IDS), (objects, sky) => {
+        const scene = normalizeScene({ ...DEFAULT_SCENE, sky: { ...DEFAULT_SCENE.sky, preset: sky }, objects });
+        const u = buildSceneUniforms(scene);
+        expect(u.objCount).toBe(scene.objects.length);
+        expect(u.objCount).toBeLessThanOrEqual(OBJECT_COUNT_MAX);
+        for (const v of Object.values(u)) {
+          const arr = typeof v === 'number' ? [v] : Array.from(v as ArrayLike<number>);
+          for (const x of arr) expect(Number.isFinite(x)).toBe(true);
+        }
+      }),
+      { numRuns: 200 },
+    );
+    expect(buildSceneUniforms(DEFAULT_SCENE).objCount).toBe(0);
+  });
+
+  it('the objects program declares at most the 224 fragment uniform vectors WebGL2 guarantees', () => {
+    /** Every uniform counted as one vector per element (an upper bound: scalars and vec2 pack tighter). */
+    const count = (code: string) => {
+      const defines = new Map([...code.matchAll(/#define (\w+) (\d+)\s*$/gm)].map((m) => [m[1], Number(m[2])]));
+      let n = 0;
+      for (const m of code.matchAll(/^\s*uniform\s+\w+\s+\w+(?:\[([^\]]+)\])?\s*;/gm)) {
+        // An array size is a product of numbers and injected defines (OBJ_MAX * 3).
+        const size = (m[1] ?? '1')
+          .split('*')
+          .map((term) => (/^\s*\d+\s*$/.test(term) ? Number(term) : (defines.get(term.trim()) ?? NaN)))
+          .reduce((a, b) => a * b, 1);
+        expect(Number.isInteger(size), m[0]).toBe(true);
+        n += size;
+      }
+      return n;
+    };
+    for (const q of [PREVIEW_QUALITY, FINAL_QUALITY]) {
+      const plain = count(sceneFragmentSource(q, false).code.replace(/#if OBJECTS[\s\S]*?#endif/g, ''));
+      const objects = count(sceneFragmentSource(q, true).code);
+      console.info(`[render] uniform vectors (upper bound), ${q.final ? 'final' : 'preview'}: plain ${plain}, objects ${objects}`);
+      expect(objects).toBeLessThanOrEqual(224);
+      // uObj, uObjMat, uObjCount, uObjSteps and uSelectY (the selection ring's plane; declared in the
+      // preview only, counted for both, since this upper bound reads past #if !FINAL).
+      expect(objects - plain).toBe(OBJECT_COUNT_MAX * 3 + OBJECT_MATERIAL_IDS.length * 4 + 3);
+    }
+  });
+
+  it('the plain program compiles no object code; the objects program differs only in its define', () => {
+    for (const q of [PREVIEW_QUALITY, FINAL_QUALITY]) {
+      const plain = sceneFragmentSource(q, false).code;
+      const objects = sceneFragmentSource(q, true).code;
+      expect(plain.startsWith('#version 300 es\n')).toBe(true);
+      expect(plain).toContain('#define OBJECTS 0');
+      expect(objects).toContain('#define OBJECTS 1');
+      expect(objects.replace('#define OBJECTS 1', '#define OBJECTS 0')).toBe(plain);
+    }
   });
 
   it('every preset and material has the label the UI shows and a swatch', () => {

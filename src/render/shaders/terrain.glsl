@@ -1,7 +1,7 @@
 // Heightfield sampling, ray marching, normals, soft shadows and ambient occlusion.
 
-// The last few texels fade to zero so the tile sits flush on the infinite ground plane.
-const float EDGE_FADE = 0.035;
+// The last few texels fade to zero so the tile sits flush on the infinite ground plane, over
+// EDGE_FADE world units (TERRAIN_EDGE_FADE, injected by shaders.ts; objects seat on this surface).
 
 // World height of the terrain at world xz (0 outside the tile).
 float terrainH(vec2 xz) {

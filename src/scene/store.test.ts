@@ -172,6 +172,29 @@ describe('scene store', () => {
     expect(haze()).toBe(0.4);
   });
 
+  it('a gesture stays one undo entry however long it pauses, until endCoalesce closes it', () => {
+    // A slider or object drag held still to judge the result (objects spec R7.6, R8.2).
+    updateScene(withHaze(0.4), { coalesceKey: 'haze', gesture: true });
+    vi.advanceTimersByTime(1200);
+    updateScene(withHaze(0.5), { coalesceKey: 'haze', gesture: true });
+    vi.advanceTimersByTime(5000);
+    updateScene(withHaze(0.6), { coalesceKey: 'haze', gesture: true });
+    endCoalesce(); // pointerup
+    updateScene(withHaze(0.7), { coalesceKey: 'haze', gesture: true });
+
+    undo();
+    expect(haze()).toBe(0.6);
+    undo();
+    expect(getScene()).toBe(DEFAULT_SCENE);
+    // Another key still closes a gesture's group.
+    updateScene(withHaze(0.3), { coalesceKey: 'haze', gesture: true });
+    updateScene(withAzimuth(10), { coalesceKey: 'sun', gesture: true });
+    vi.advanceTimersByTime(2000);
+    updateScene(withHaze(0.2), { coalesceKey: 'haze', gesture: true });
+    undo();
+    expect(haze()).toBe(0.3);
+  });
+
   it('endCoalesce closes the group: two drags in quick succession are two undo steps', () => {
     updateScene(withAzimuth(100), { coalesceKey: 'sun' });
     vi.advanceTimersByTime(50);

@@ -46,6 +46,12 @@ function boot(): void {
           lastToast: () => lastToastText(),
           /** The final render's frame on the canvas in CSS px, with the preview's fovScale. */
           frame: () => engine.getFrameFit(),
+          /** The selected object's index, or null (objects spec R8). */
+          selection: () => engine.getSelection(),
+          /** Each object's bounding-sphere centre in world space, on the live heightmap. */
+          objectCentres: () => engine.objectCentres(),
+          /** True while the scene has objects the preview cannot draw yet (their program is compiling). */
+          objectsPending: () => engine.objectsPending(),
         };
         badLinkNotice?.();
       },

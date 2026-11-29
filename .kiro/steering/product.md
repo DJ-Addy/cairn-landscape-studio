@@ -60,7 +60,7 @@ Seven must-haves make the core loop. Nothing else starts until they have no open
 | Export and share | Must | PNG download, plus a link that reopens the same scene |
 | Sample gallery | Stretch | 6 ready scenes on the start screen, one click to open |
 | Cloud layer | Stretch | One procedural cloud deck with coverage and height controls |
-| Primitive objects | Stretch | Spheres and stacked stones placed on the terrain and included in the render |
+| Primitive objects | Stretch | Spheres and stacked stones placed on the terrain and included in the render (objects spec: six kinds and six finishes, up to 12 per scene, on the left rack's Objects page) |
 
 Cut for this build: object import, booleans, animation, a node-based material editor, saved
 accounts.
@@ -71,7 +71,12 @@ procedural cloud deck (coverage, softness and colour set by the preset), with no
 height controls in the interface. There is no sample gallery and there are no primitive objects.
 Nov 29: the cloud layer is done (atmosphere spec): the Sky & light panel's Air page has Clouds
 and Cloud height sliders over each preset's deck, plus ground fog (Fog, Fog height), and each
-sky preset suggests its own clouds and fog.
+sky preset suggests its own clouds and fog. Primitive objects are done too (objects spec): a
+Land | Objects switch on the left rack, six kinds (sphere, cube, cylinder, cone, ring, cairn) in
+six finishes (chrome, glass, gold, polished stone, matte clay, checker), placed at the frame's
+centre, selected and dragged in the viewport on the Objects page, with shadows, reflections,
+refraction through glass, haze and fog in the preview and the render, and carried by the share
+link. The sample gallery and terrain shaping are still specced, not built.
 
 Feature freeze is Dec 1, end of day: no new features after it, whatever state the stretch list
 is in. Cut lines: if the final render is not working by Nov 29, ship the preview shader at a

@@ -3,7 +3,7 @@
  * the material and the water is computed here once per scene change, as plain data, so a
  * final render can freeze a copy of it.
  */
-import { HEIGHT_SCALE } from '../scene/constants';
+import { HEIGHT_SCALE, OBJECT_COUNT_MAX } from '../scene/constants';
 import { DEFAULT_ATMOSPHERE } from '../scene/defaults';
 import { cameraBasis, DEG, sunDirection, type Vec3 } from '../scene/math';
 import type { BrushMode, Scene } from '../scene/types';
@@ -11,6 +11,7 @@ import { MATERIALS } from '../materials/materials';
 import { SKY_PRESETS, type SkyPresetDef } from '../sky/presets';
 import { mixRgb, scaleRgb, type RGB } from './color';
 import type { Program } from './gl';
+import { OBJECT_MATERIAL_DATA, packObjects } from './objectUniforms';
 
 export interface SceneUniforms {
   camPos: Vec3;
@@ -51,6 +52,11 @@ export interface SceneUniforms {
   water: [number, number, number, number];
   waterDeep: RGB;
   waterShallow: RGB;
+
+  /** Objects (objects spec): how many, their packed fields and the material table (objectUniforms.ts). */
+  objCount: number;
+  obj: Float32Array;
+  objMat: Float32Array;
 }
 
 const smooth = (e0: number, e1: number, x: number) => {
@@ -205,6 +211,10 @@ export function buildSceneUniforms(scene: Scene): SceneUniforms {
     water: [scene.water.enabled ? 1 : 0, scene.water.level * HEIGHT_SCALE, 0, 0],
     waterDeep: sky.water.deep,
     waterShallow: sky.water.shallow,
+
+    objCount: Math.min(scene.objects?.length ?? 0, OBJECT_COUNT_MAX),
+    obj: packObjects(scene.objects ?? []),
+    objMat: OBJECT_MATERIAL_DATA,
   };
 }
 
@@ -249,20 +259,39 @@ export function applySceneUniforms(p: Program, u: SceneUniforms): void {
   gl.uniform4fv(p.loc('uWater'), u.water);
   v3('uWaterDeep', u.waterDeep);
   v3('uWaterShallow', u.waterShallow);
+
+  // Only the objects programs declare these; a null location (the plain programs) is ignored.
+  const objCount = p.loc('uObjCount');
+  if (objCount) {
+    gl.uniform1i(objCount, u.objCount);
+    gl.uniform4fv(p.loc('uObj'), u.obj);
+    gl.uniform4fv(p.loc('uObjMat'), u.objMat);
+  }
 }
+
+/** What the ring on the ground marks: a brush, or the selected object's base ('select', objects spec R8.8). */
+export type CursorMode = BrushMode | 'select';
 
 export interface BrushCursor {
   u: number;
   v: number;
   /** Radius in heightmap texels. */
   radius: number;
-  mode: BrushMode;
+  mode: CursorMode;
+  /**
+   * 'select' only: world y of the horizontal plane the ring lies on (the selected object's base),
+   * so it rings the object on any ground (the objects program; without it, or in the plain
+   * program, the ring lies on the ground like a brush's).
+   */
+  y?: number;
 }
 
-const BRUSH_COLORS: Record<BrushMode, RGB> = {
+const BRUSH_COLORS: Record<CursorMode, RGB> = {
   raise: [1.0, 0.68, 0.22],
   lower: [0.36, 0.72, 1.0],
   smooth: [0.96, 0.97, 1.0],
+  // A paler gold than Raise: the selection, never shown with a brush (the Objects page orbits).
+  select: [1.0, 0.86, 0.5],
 };
 
 export function applyBrushUniforms(p: Program, c: BrushCursor | null): void {
@@ -271,7 +300,10 @@ export function applyBrushUniforms(p: Program, c: BrushCursor | null): void {
     gl.uniform4f(p.loc('uBrush'), 0, 0, 0, 0);
     return;
   }
-  gl.uniform4f(p.loc('uBrush'), c.u, c.v, c.radius, 1);
+  const onPlane = c.mode === 'select' && c.y !== undefined && Number.isFinite(c.y);
+  gl.uniform4f(p.loc('uBrush'), c.u, c.v, c.radius, onPlane ? 2 : 1);
+  // Only the objects programs declare it; a null location (the plain programs) is ignored.
+  if (onPlane) gl.uniform1f(p.loc('uSelectY'), c.y!);
   const col = BRUSH_COLORS[c.mode] ?? BRUSH_COLORS.raise;
   gl.uniform3f(p.loc('uBrushColor'), col[0], col[1], col[2]);
 }

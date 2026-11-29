@@ -1,26 +1,28 @@
 /**
- * The whole studio shell: top bar, left rack (terrain, sculpt, material, water), the
- * bevelled viewport, right rack (sky, view, render) and the hint strip. On a small
+ * The whole studio shell: top bar, left rack (terrain and sculpt on its Land page or objects on
+ * its Objects page, then material and water), the bevelled viewport, right rack (sky, view,
+ * render) and the hint strip. On a small
  * touch screen (NARROW_QUERY in useMediaQuery.ts) it becomes a view-only phone layout;
  * narrow mouse windows get a stacked editor through CSS. Purely presentational: state comes in as a model,
  * changes go out through actions, and the viewport content (the canvas) is a slot.
  */
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useMemo, useRef, type ReactNode, type RefObject } from 'react';
 import { FINAL_RENDER_HEIGHT, FINAL_RENDER_WIDTH } from '../scene/constants';
-import { GelButton } from './controls';
+import { GelButton, SlabPager } from './controls';
 import { formatFps } from './format';
 import { FrameGuides } from './FrameGuides';
 import { HintStrip } from './HintStrip';
 import { Icon } from './icons';
 import { MaterialPanel } from './MaterialPanel';
 import { LinkFallback, Toast } from './Notices';
+import { ObjectsPanel } from './ObjectsPanel';
 import { RenderButton, RenderPanel } from './RenderPanel';
 import { RenderOverlay } from './RenderOverlay';
 import { SculptPanel } from './SculptPanel';
 import { SkyPanel } from './SkyPanel';
 import { TerrainPanel } from './TerrainPanel';
 import { TopBar } from './TopBar';
-import type { StudioActions, StudioModel } from './types';
+import type { LeftPage, StudioActions, StudioModel } from './types';
 import { NARROW_QUERY, useMediaQuery } from './useMediaQuery';
 import { ViewPanel } from './ViewPanel';
 import { WaterPanel } from './WaterPanel';
@@ -62,6 +64,9 @@ function viewportHint(model: StudioModel): string {
     case 'result':
       return 'Rendered: download the PNG or copy a link. Esc, or any edit, returns to the live preview.';
     default:
+      if (model.leftPage === 'objects') {
+        return 'Viewport: click an object to select it, drag it to move it. Drag elsewhere to orbit, scroll to zoom.';
+      }
       return model.sculpt.tool === 'orbit'
         ? 'Viewport: drag to orbit, scroll or pinch to zoom. The frame lines show what Render will produce.'
         : 'Viewport: drag on the terrain to sculpt. Right-drag or Alt-drag orbits, scroll zooms.';
@@ -76,7 +81,9 @@ function idleHint(model: StudioModel): string {
     case 'result':
       return 'Done: download the PNG, copy a link that reopens this scene, or press Esc to keep editing.';
     default:
-      return 'Pick a terrain and sculpt it, choose a sky and set the sun, pick a material, then press Render.';
+      return model.leftPage === 'objects'
+        ? 'Add a shape, pick its finish and size, then drag it into place in the viewport. Land goes back to the terrain.'
+        : 'Pick a terrain and sculpt it, choose a sky and set the sun, pick a material, then press Render.';
   }
 }
 
@@ -119,6 +126,7 @@ function Screen({ model, actions, viewport, compact }: Omit<StudioProps, 'layout
         {model.render.phase === 'idle' && model.frame && <FrameGuides frame={model.frame} label={FRAME_LABEL} />}
         <RenderOverlay
           status={model.render}
+          objectsPreparing={model.objectsPreparing}
           compact={compact}
           onCancel={actions.onCancelRender}
           onDownload={actions.onDownload}
@@ -169,9 +177,52 @@ function PhoneStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>) 
   );
 }
 
+/**
+ * The left rack's Land | Objects switch (objects spec R6.1): the rack tab mechanism that
+ * PagedSlab uses, drawn in the head of whichever page's first slab is showing. Every slab of
+ * both pages stays in the rack's grid (studio.css), the Objects slab spanning the Terrain and
+ * Sculpt rows, so the page that is showing never changes the rack's height.
+ */
+function useLeftPager(page: LeftPage, onPage: (page: LeftPage) => void) {
+  const base = useId();
+  const ids = { terrain: `${base}terrain`, sculpt: `${base}sculpt`, objects: `${base}objects` };
+  const carry = useRef(false);
+  const pager = useMemo(
+    () => (
+      <SlabPager<LeftPage>
+        label="Left rack pages"
+        tabs={[
+          {
+            id: 'land',
+            label: 'Land',
+            testId: 'rack-page-land',
+            hint: 'Land page: terrain presets and the sculpt tools (keys 1 to 4).',
+            controls: `${ids.terrain} ${ids.sculpt}`,
+          },
+          {
+            id: 'objects',
+            label: 'Objects',
+            testId: 'rack-page-objects',
+            hint: 'Objects page: add balls, blocks, rings and cairns to the scene, then select and move them in the viewport.',
+            controls: ids.objects,
+          },
+        ]}
+        value={page}
+        onChange={onPage}
+        focusCarry={carry}
+      />
+    ),
+    // The ids come from useId, so they never change for the life of the studio.
+    [page, onPage, base],
+  );
+  return { pager, ids };
+}
+
 function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>) {
   const root = useRef<HTMLDivElement>(null);
   useRenderFocus(model.render.phase, root);
+  const land = model.leftPage === 'land';
+  const { pager, ids } = useLeftPager(model.leftPage, actions.onLeftPage);
   return (
     <div className="studio" ref={root}>
       <h1 className="sr-only">Cairn landscape studio</h1>
@@ -182,14 +233,38 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
         onRedo={actions.onRedo}
         onCopyLink={actions.onCopyLink}
       />
-      <aside className="rack rack--left" aria-label="Terrain and surface">
-        <TerrainPanel model={model.terrain} onPreset={actions.onTerrainPreset} onRandomize={actions.onRandomize} />
+      <aside className="rack rack--left" aria-label="Terrain and surface" data-page={model.leftPage}>
+        <TerrainPanel
+          model={model.terrain}
+          onPreset={actions.onTerrainPreset}
+          onRandomize={actions.onRandomize}
+          pageSwitch={land ? pager : undefined}
+          id={ids.terrain}
+          hidden={!land}
+        />
         <SculptPanel
           model={model.sculpt}
           strokeCount={model.terrain.strokeCount}
           onTool={actions.onTool}
           onRadius={actions.onBrushRadius}
           onStrength={actions.onBrushStrength}
+          id={ids.sculpt}
+          hidden={!land}
+        />
+        <ObjectsPanel
+          model={model.objects}
+          pageSwitch={land ? undefined : pager}
+          id={ids.objects}
+          hidden={land}
+          onAdd={actions.onAddObject}
+          onSelect={actions.onSelectObject}
+          onDuplicate={actions.onDuplicateObject}
+          onDelete={actions.onDeleteObject}
+          onMaterial={actions.onObjectMaterial}
+          onSize={actions.onObjectSize}
+          onLift={actions.onObjectLift}
+          onTurn={actions.onObjectTurn}
+          onSliderCommit={actions.onSliderCommit}
         />
         <MaterialPanel model={model.material} onMaterial={actions.onMaterial} />
         <WaterPanel

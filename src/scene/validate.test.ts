@@ -1,7 +1,7 @@
 import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
 import {
   CLOUD_ALTITUDE_MAX,
@@ -12,12 +12,17 @@ import {
   FOG_DENSITY_MIN,
   FOG_HEIGHT_MAX,
   FOG_HEIGHT_MIN,
+  OBJECT_COUNT_MAX,
+  OBJECT_LIFT_MAX,
+  OBJECT_LIFT_MIN,
+  OBJECT_SIZE_MAX,
+  OBJECT_SIZE_MIN,
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from './constants';
 import { buildHeightmap, generateBase, strokeWork } from '../terrain';
-import type { BrushMode, BrushStroke, Scene } from './types';
-import { MAX_STROKE_POINTS, MAX_STROKE_WORK, capStrokes, normalizeScene, scenesEqual } from './validate';
+import type { BrushMode, BrushStroke, Scene, SceneObject } from './types';
+import { MAX_STROKE_POINTS, MAX_STROKE_WORK, capStrokes, normalizeObject, normalizeScene, scenesEqual } from './validate';
 
 /** fc.anything at its wildest: null prototypes, sparse arrays, boxed values, maps, typed arrays… */
 const anythingWild = fc.anything({
@@ -426,6 +431,91 @@ describe('normalizeScene: atmosphere', () => {
         expect(sceneProblems(normalizeScene({ sky: { atmosphere } }))).toEqual([]);
       }),
       { numRuns: 500 },
+    );
+  });
+});
+
+describe('normalizeScene: objects', () => {
+  const obj = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ...DEFAULT_OBJECT, ...extra });
+  const objectsOf = (objects: unknown): SceneObject[] => normalizeScene({ ...DEFAULT_SCENE, objects }).objects;
+
+  it('an absent or non-array objects value opens with no objects', () => {
+    const { objects: _none, ...older } = DEFAULT_SCENE;
+    expect(normalizeScene(older).objects).toEqual([]);
+    for (const value of [undefined, null, 0, 'sphere', true, {}, { 0: DEFAULT_OBJECT, length: 1 }, NaN]) {
+      expect(objectsOf(value), String(value)).toEqual([]);
+    }
+  });
+
+  it('skips elements that are not plain objects, keeping the order of the rest', () => {
+    const a = obj({ kind: 'cube', u: 0.1 });
+    const b = obj({ kind: 'cone', u: 0.2 });
+    const got = objectsOf([null, a, 7, 'cube', [DEFAULT_OBJECT], b, undefined]);
+    expect(got.map((o) => [o.kind, o.u])).toEqual([
+      ['cube', 0.1],
+      ['cone', 0.2],
+    ]);
+  });
+
+  it(`keeps the first ${OBJECT_COUNT_MAX} valid objects in order; skipped elements before the cap do not count`, () => {
+    const many = Array.from({ length: 20 }, (_, i) => obj({ u: i / 100 }));
+    const raw = [null, 'x', ...many];
+    const got = objectsOf(raw);
+    expect(got).toHaveLength(OBJECT_COUNT_MAX);
+    expect(got.map((o) => o.u)).toEqual(many.slice(0, OBJECT_COUNT_MAX).map((o) => o.u));
+  });
+
+  it('a huge hostile array costs one short pass', () => {
+    const huge = new Array(2_000_000).fill(DEFAULT_OBJECT);
+    const t = performance.now();
+    expect(objectsOf(huge)).toHaveLength(OBJECT_COUNT_MAX);
+    expect(performance.now() - t).toBeLessThan(timingLimit(50));
+  });
+
+  it('unknown kinds and materials fall back to DEFAULT_OBJECT, field by field', () => {
+    const [o] = objectsOf([obj({ kind: 'pyramid', material: 'marble', u: 0.25 })]);
+    expect(o).toEqual({ ...DEFAULT_OBJECT, u: 0.25 });
+    const [p] = objectsOf([{ material: 'gold' }]);
+    expect(p).toEqual({ ...DEFAULT_OBJECT, material: 'gold' });
+  });
+
+  it('clamps out-of-range numbers and defaults non-finite ones', () => {
+    const [a] = objectsOf([obj({ u: -3, v: 7, lift: -1, size: 9, yaw: 1e300 })]);
+    expect([a.u, a.v, a.lift, a.size]).toEqual([0, 1, OBJECT_LIFT_MIN, OBJECT_SIZE_MAX]);
+    const [b] = objectsOf([obj({ u: 2, v: -2, lift: 9, size: 0 })]);
+    expect([b.u, b.v, b.lift, b.size]).toEqual([1, 0, OBJECT_LIFT_MAX, OBJECT_SIZE_MIN]);
+    const [c] = objectsOf([obj({ u: NaN, v: Infinity, lift: -Infinity, size: '0.2', yaw: null })]);
+    expect(c).toEqual(DEFAULT_OBJECT);
+  });
+
+  it('snaps u, v, lift and size to 0.001 and wraps yaw into [0, 360) on 0.1 degrees', () => {
+    const [o] = objectsOf([obj({ u: 0.12345, v: 0.98765, lift: 0.01249, size: 0.0805, yaw: -30.04 })]);
+    expect([o.u, o.v, o.lift, o.size, o.yaw]).toEqual([0.123, 0.988, 0.012, 0.081, 330]);
+    expect(objectsOf([obj({ yaw: 359.97 })])[0].yaw).toBe(0);
+    expect(objectsOf([obj({ yaw: 720.04 })])[0].yaw).toBe(0);
+    expect(objectsOf([obj({ yaw: 359.94 })])[0].yaw).toBe(359.9);
+  });
+
+  it('never keeps -0', () => {
+    const [o] = objectsOf([obj({ u: -0, v: -0.0001, lift: -0.0004, yaw: -0.04 })]);
+    for (const x of [o.u, o.v, o.lift, o.yaw]) expect(Object.is(x, -0)).toBe(false);
+  });
+
+  it('drops extra keys and returns exactly the seven link keys in link order', () => {
+    const [o] = objectsOf([{ ...DEFAULT_OBJECT, colour: 'red', size: 0.1, extra: { deep: 1 } }]);
+    expect(Object.keys(o)).toEqual(['kind', 'material', 'u', 'v', 'lift', 'size', 'yaw']);
+    expect(normalizeObject('sphere')).toBeNull();
+    expect(normalizeObject([DEFAULT_OBJECT])).toBeNull();
+  });
+
+  it('normalizing twice changes nothing', () => {
+    fc.assert(
+      fc.property(fc.array(fc.anything({ maxDepth: 2 }), { maxLength: 16 }), (objects) => {
+        const once = normalizeScene({ ...DEFAULT_SCENE, objects });
+        expect(normalizeScene(once)).toEqual(once);
+        expect(sceneProblems(once)).toEqual([]);
+      }),
+      { numRuns: 300 },
     );
   });
 });

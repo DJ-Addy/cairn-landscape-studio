@@ -2,8 +2,16 @@
  * Mock data for the dev gallery. Self-contained on purpose: the lab must render before the
  * terrain, sky, material and render modules exist, so nothing here imports them.
  */
-import type { MaterialId, SkyPresetId, TerrainPresetId } from '../../scene/types';
-import type { MaterialOption, SkyPresetOption, StudioModel, TerrainPresetOption } from '../types';
+import type { MaterialId, ObjectKind, ObjectMaterialId, SceneObject, SkyPresetId, TerrainPresetId } from '../../scene/types';
+import type {
+  MaterialOption,
+  ObjectKindOption,
+  ObjectMaterialOption,
+  ObjectsModel,
+  SkyPresetOption,
+  StudioModel,
+  TerrainPresetOption,
+} from '../types';
 
 const TERRAIN: { id: TerrainPresetId; label: string; description: string; f: (x: number, y: number) => number }[] = [
   {
@@ -97,6 +105,38 @@ export const MOCK_MATERIALS: MaterialOption[] = (
   ] as [MaterialId, string, string][]
 ).map(([id, label, swatch]) => ({ id, label, swatch }));
 
+export const MOCK_OBJECT_KINDS: ObjectKindOption[] = (
+  [
+    ['sphere', 'Sphere', false],
+    ['cube', 'Cube', true],
+    ['cylinder', 'Cylinder', false],
+    ['cone', 'Cone', false],
+    ['torus', 'Ring', true],
+    ['cairn', 'Cairn', true],
+  ] as [ObjectKind, string, boolean][]
+).map(([id, label, turns]) => ({ id, label, turns }));
+
+export const MOCK_OBJECT_MATERIALS: ObjectMaterialOption[] = (
+  [
+    ['mirrorChrome', 'Chrome', sphere('#c9d6ea', '#6c7c95', '#1d2026')],
+    ['clearGlass', 'Glass', sphere('#e6f4f2', '#8fb9c4', '#33505a')],
+    ['gold', 'Gold', sphere('#ffe2a0', '#c8902e', '#5a3a0c')],
+    ['polishedStone', 'Polished stone', sphere('#c3c6cc', '#7d8189', '#3b3e44')],
+    ['matteClay', 'Matte clay', sphere('#e0a382', '#a3613f', '#5e3522')],
+    ['checker', 'Checker', `conic-gradient(from 30deg, #e8e4dc 0 25%, #26272b 0 50%, #e8e4dc 0 75%, #26272b 0 100%)`],
+  ] as [ObjectMaterialId, string, string][]
+).map(([id, label, swatch]) => ({ id, label, swatch }));
+
+const MOCK_OBJECTS: SceneObject[] = [
+  { kind: 'sphere', material: 'mirrorChrome', u: 0.59, v: 0.45, lift: 0, size: 0.08, yaw: 0 },
+  { kind: 'torus', material: 'clearGlass', u: 0.65, v: 0.22, lift: 0.02, size: 0.075, yaw: 35 },
+  { kind: 'cairn', material: 'polishedStone', u: 0.62, v: 0.54, lift: 0, size: 0.06, yaw: 15 },
+];
+
+export function mockObjects(selected: number | null = null): ObjectsModel {
+  return { objects: MOCK_OBJECTS, selected, kinds: MOCK_OBJECT_KINDS, materials: MOCK_OBJECT_MATERIALS, max: 12 };
+}
+
 export function mockModel(): StudioModel {
   return {
     terrain: { seed: 0x3a9f21c0, preset: 'peaks', presets: mockTerrainPresets(true), strokeCount: 3 },
@@ -117,5 +157,7 @@ export function mockModel(): StudioModel {
     toast: null,
     linkFallback: null,
     previewMs: 7.4,
+    leftPage: 'land',
+    objects: mockObjects(),
   };
 }

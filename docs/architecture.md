@@ -80,6 +80,8 @@ applied while dragging, and `applyStroke` replays exactly those dabs in order.
 export const DEFAULT_SCENE: Scene; // the scene a first-time visitor sees: already lit, already pretty
 export const DEFAULT_ATMOSPHERE: AtmosphereState; // { clouds: { coverage: 0.5, altitude: 0.5 }, fog: { density: 0, height: 0.3 } }:
 // neutral (each sky preset's own cloud deck, no ground fog); DEFAULT_SCENE.sky.atmosphere is this
+export const DEFAULT_OBJECT: SceneObject; // a Polished stone sphere of size 0.08 at the tile's centre, lift 0, turn 0:
+// what Add places (at the frame-centre hit); DEFAULT_SCENE.objects is []
 
 // validate.ts: never throws
 export function normalizeScene(input: unknown): Scene; // fills gaps from DEFAULT_SCENE, clamps ranges
@@ -89,6 +91,9 @@ export function normalizeScene(input: unknown): Scene; // fills gaps from DEFAUL
 // filled field by field from DEFAULT_ATMOSPHERE (older links have none), clamped to [0, 1] and
 // snapped to the 0.001 grid
 export function isDefaultAtmosphere(a: AtmosphereState): boolean; // all four values at the default
+export function normalizeObject(x: unknown): SceneObject | null; // null for a non-record; otherwise exactly the seven
+// keys (kind, material, u, v, lift, size, yaw), each defaulted from DEFAULT_OBJECT, clamped and snapped to the link grid
+// (0.001; yaw wrapped on 0.1°). normalizeScene keeps the first OBJECT_COUNT_MAX (12) valid objects in order.
 export const MAX_STROKE_POINTS = 60_000;     // dab centres across all strokes (bounds link size)
 export const MAX_STROKE_WORK = 20_000_000;   // strokeWork across all strokes (bounds replay time, ~100 ms)
 export function capStrokes(strokes: readonly BrushStroke[]): BrushStroke[];
@@ -96,8 +101,8 @@ export function scenesEqual(a: Scene, b: Scene): boolean;
 
 // serialize.ts: #scene=base64url(deflateRaw(JSON, LINK_DICTIONARY))
 export function encodeScene(scene: Scene): string; // the JSON leaves out every newer block that holds its
-// default (today sky.atmosphere), so such a scene keeps exactly the payload it had before the block
-// existed; decodeScene's normalizeScene fills it back in
+// default (sky.atmosphere, and objects while it is []), so such a scene keeps exactly the payload it had
+// before the block existed; decodeScene's normalizeScene fills it back in
 export function decodeScene(encoded: string): Scene | null; // null for garbage; result is normalized.
 // Characters outside the base64url alphabet at either end (the '.', ')', '>', quotes and spaces
 // chat apps glue onto links) are ignored; a payload character is never dropped.
@@ -111,11 +116,13 @@ export function getScene(): Scene;
 export function subscribe(listener: () => void): () => void;
 export function useScene(): Scene;
 export function useSceneSelector<T>(selector: (s: Scene) => T): T;
-export interface UpdateOptions { history?: 'push' | 'skip'; coalesceKey?: string }
+export interface UpdateOptions { history?: 'push' | 'skip'; coalesceKey?: string; gesture?: boolean }
 export function updateScene(recipe: (s: Scene) => Scene, opts?: UpdateOptions): void;
 // coalesceKey: consecutive updates with the same key, each within 800 ms of the last, merge into one
-// undo entry until endCoalesce() closes the group. An update that changes only the camera never
-// records history; camera moves use { history: 'skip' }, which leaves an open group open.
+// undo entry until endCoalesce() closes the group. With gesture: true (a slider, sun or object drag,
+// whose end always calls endCoalesce) the age does not matter: a drag held still is one entry.
+// An update that changes only the camera never records history; camera moves use
+// { history: 'skip' }, which leaves an open group open.
 export function setScene(scene: Scene, opts?: UpdateOptions): void;
 export function endCoalesce(): void; // the UI calls it when a drag or slider gesture ends
 export function undo(): void; // restores everything but the camera, which keeps its live value
@@ -127,13 +134,43 @@ export function listenForSceneLinks(onInvalid?: () => void): () => void; // a #s
 ```
 
 Round-trip law (property-tested): for every normalized scene `s`, `decodeScene(encodeScene(s))`
-deep-equals `s`.
+deep-equals `s` (P1), objects included, in order (P5).
 
 Link compatibility: `LINK_DICTIONARY` in serialize.ts is the preset dictionary for deflate and
 is frozen. Editing one byte of it breaks every link already shared, so it is never changed;
 `GOLDEN_PAYLOAD` in serialize.test.ts pins it. Payloads deflated without the dictionary still
 decode. While editing, src/app/urlSync.ts rewrites the address bar's #scene= with
 `history.replaceState` 700 ms after the last change, so the URL always reopens the open scene.
+
+### `src/objects/` (primitive objects; pure, runs in Node)
+
+```ts
+// shapes.ts: six kinds, written in object-local space (origin at the base point plus lift, y up,
+// turned by yaw) with the lowest point at local y = 0, in units of the object's size
+export interface ObjectShapeDef { kind: ObjectKind; label: string; turns: boolean; bound: { y: number; r: number } }
+export const OBJECT_SHAPES: Record<ObjectKind, ObjectShapeDef>; // Sphere, Cube, Cylinder, Cone, Ring (torus), Cairn
+
+// sdf.ts: the CPU mirror of src/render/shaders/objects.glsl, line for line (shaders.md)
+export function sdfShape(kind: ObjectKind, q: Vec3, s: number): number; // and sdfSphere ... sdfCairn
+export function terrainHeightAt(h: Float32Array, x: number, z: number): number; // terrainH in terrain.glsl, edge fade included
+export function objectOrigin(h: Float32Array, obj: SceneObject): Vec3;          // (2u - 1, terrain height + lift, 2v - 1)
+export function sdfObject(obj: SceneObject, origin: Vec3, p: Vec3): number;
+export function objectBound(obj: SceneObject, origin: Vec3): { centre: Vec3; radius: number };
+export interface ObjectHit { index: number; t: number; position: Vec3 }
+export function pickObject(objects: readonly SceneObject[], h: Float32Array, origin: Vec3, dir: Vec3): ObjectHit | null;
+// per-ray culling on the bounding spheres, then sphere tracing (at most 128 steps); objects whose
+// surface holds the ray origin are skipped; the caller compares t with pickTerrain to see what is in front
+
+// materials.ts: the six finishes (Chrome, Glass, Gold, Polished stone, Matte clay, Checker)
+export const OBJECT_MATERIALS: Record<ObjectMaterialId, ObjectMaterialDef>; // shading fields + a swatch generated from them
+
+// place.ts: where Add and Duplicate put an object, on the 0.001 grid
+export function dropSpot(objects: readonly SceneObject[], at: { u: number; v: number }): { u: number; v: number };
+export function duplicateSpot(obj: SceneObject): { u: number; v: number }; // +0.03 in u and v, -0.03 where that would leave the tile
+export function liftToWater(baseY: number, waterY: number): number;        // the lift that puts a base on the water surface
+
+// benchScenes.ts (render-test.html and scripts/e2e.mjs only, never the app): BENCH_OBJECTS.one | demo | worst | tall
+```
 
 ### `src/sky/`, `src/materials/`, `src/render/` (the look and the renderer)
 
@@ -174,8 +211,10 @@ export class CairnRenderer {
   readonly mode: 'preview' | 'rendering' | 'result';
   setHeightmap(h: Float32Array): void;                     // full upload
   updateHeightmap(h: Float32Array, rect: DirtyRect): void; // patch upload (texSubImage2D)
-  setScene(scene: Scene): void;                            // cheap; call on every change
-  setBrushCursor(c: { u: number; v: number; radius: number /* texels */; mode: BrushMode } | null): void;
+  setScene(scene: Scene): void;                            // cheap; call on every change (seats the objects)
+  setBrushCursor(c: { u: number; v: number; radius: number /* texels */; mode: BrushMode | 'select'; y?: number } | null): void;
+  // the ring in the live preview only: a brush on the ground, or the selected object's ('select'),
+  // on the horizontal plane at world y (its base) in the objects program
   setPreviewScale(scale: number): void;                    // 0.25 to 1, fraction of device pixels
   resize(): void;                                          // canvas client size × devicePixelRatio
   getFrameFit(): FrameFit;                                 // the 1280 x 720 frame's rect in CSS px relative to
@@ -185,21 +224,34 @@ export class CairnRenderer {
   startFinalRender(opts?: FinalRenderOptions): RenderJob;  // mode → 'rendering', then 'result'
   showPreview(): void;                                     // leave the render view, mode → 'preview'
   getStats(): { previewMs: number };
+  prepareObjects(): void;     // the Objects page is open: compile both objects programs now
+  objectsPending(): boolean;  // the scene has objects but the latest preview frame was drawn without them
+                              // because their program is still compiling (false once it failed to build)
+  pollObjects(): boolean;     // non-blocking: the objects program can draw them now, so draw a frame
+  compilesPending(): boolean; // a scene program is still compiling in the background (render-test waits)
   dispose(): void;
 }
 export interface FinalRenderOptions {
   width?: number; height?: number; samples?: number; onProgress?: (p: RenderProgress) => void;
   timeBudgetMs?: number; // default 18 000: refinement samples that would not fit are dropped
+  checkFinite?: boolean; // render-test only: RenderResult.nonFinite counts non-finite accumulated values
 }
 export interface RenderProgress {
-  stage: 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
+  stage: 'preparing' | 'coarse' | 'medium' | 'full' | 'refine' | 'done' | 'cancelled';
+  // 'preparing': the scene program is still compiling; the canvas shows the frozen preview's frame
   progress: number;      // 0..1 over the whole job, never decreases
   samples: number; targetSamples: number;
   elapsedMs: number;     // active render time: time in a hidden tab is not counted, and a stalled
-                         // gap between frames counts at most 250 ms
+                         // gap between frames counts at most 250 ms; the 'preparing' wait counts
+                         // here but not against timeBudgetMs (it never costs samples)
 }
 export interface RenderJob { readonly done: Promise<RenderResult | null>; cancel(): void } // null when cancelled
-export interface RenderResult { width: number; height: number; samples: number; elapsedMs: number; toBlob(): Promise<Blob> } // PNG
+export interface RenderResult {
+  width: number; height: number; samples: number; elapsedMs: number;
+  prepareMs: number;     // of elapsedMs, the wait for the scene program
+  nonFinite?: number;    // with checkFinite
+  toBlob(): Promise<Blob>; // PNG
+}
 ```
 
 While `mode` is `rendering` or `result`, the canvas shows the render in exactly the frame rect
@@ -218,6 +270,26 @@ light (exactly 1 at or below 0.5, so old links keep their light); ground fog is 
 either is applied, called once for the eye ray whatever it met (terrain, water surface or sky)
 and once for the water reflection, so any new surface gets both by leaving through the same call.
 
+Objects: each mode has two programs from one source, the plain one (`#define OBJECTS 0`, every
+scene without objects, compiled at start-up as before) and the objects one (`#define OBJECTS 1`,
+compiled in the background after the first frame: while the scene has objects or the Objects
+page has been opened (`prepareObjects()`) the two objects programs compile together, otherwise
+after the plain final, one at a time, so a render soon after load is not slowed by them; a scene
+with objects shows the lit terrain first and its
+objects as soon as that program is linked, `objectsPending` / `pollObjects`, and the studio says
+"Preparing objects" meanwhile). A render whose program is still compiling shows the frozen
+preview's frame with its clock running (the `'preparing'` stage) and starts its time budget when
+the program is ready. An objects program that fails to build is logged and the plain program
+stands in for it (drawn once, not every frame). While the objects program draws, the preview is
+capped at 0.75 M pixels instead of 1.15 M, so a large or high-DPI window keeps its frame rate. A
+scene's preview and its final render always use the same value. Object data travels in
+`uObjCount`, `uObj` (`packObjects` in src/render/objectUniforms.ts) and `uObjMat`; the renderer
+fills in each object's base height from the live heightmap (`seatObjects`, with
+`terrainHeightAt`) in `setScene`, `setHeightmap` and `updateHeightmap`, so objects ride every
+sculpt frame and rebuild, and a final render freezes them with its copy of the heights. Every
+object ray of a pixel goes through one `objectQuery` call (shaders.md, "Compile time and the
+object call sites").
+
 Quality settings (src/render/shaders.ts) are shared by both programs: `PREVIEW_QUALITY` and
 `FINAL_QUALITY` differ only in step counts, octaves and shadow precision. Both cap the march's
 horizontal advance per step at `marchCap` (1.25 texels), so thin spires are never stepped over
@@ -234,6 +306,14 @@ renders every component with mock data for visual checks.
 
 ```ts
 // controls.tsx: the racks never grow, so a slab with more controls than fit gets pages
+export interface PagerTab<T extends string> { id: T; label: string; hint: string; testId: string; controls?: string }
+export function SlabPager<T extends string>(props: {
+  label: string; tabs: readonly PagerTab<T>[]; value: T; onChange: (id: T) => void;
+  tabId?: (id: T) => string; focusCarry?: { current: boolean };
+}): JSX.Element;
+// The page switch in a slab head (role tablist, arrow keys): PagedSlab's switch, and the left rack's
+// Land | Objects switch, which each page draws in the head of its first slab (focusCarry hands the
+// focus to the copy on the new page).
 export interface SlabPage<T extends string> { id: T; label: string; hint: string; testId: string; content: ReactNode }
 export function PagedSlab<T extends string>(props: {
   title: string; icon: IconName; pages: readonly SlabPage<T>[]; page: T; onPage: (id: T) => void;
@@ -246,6 +326,17 @@ export function PagedSlab<T extends string>(props: {
 // (role group, aria-label), never a tab panel without its tab. Sky & light uses it (Sun: the
 // dome; Air: Haze, Clouds, Cloud height, Fog, Fog height, testids sky-tab-sun / sky-tab-air).
 ```
+
+The left rack has two pages (objects spec R6): Land (the Terrain and Sculpt slabs) and Objects
+(`ObjectsPanel`: six add sockets, a sideways-scrolling tray of chips for the placed objects with
+Duplicate and Delete, and for the selected object its finish spheres and the Size, Lift and Turn
+sliders, or a one-line hint when nothing is selected). The rack is a CSS grid in which every slab
+of both pages keeps its place, the Objects slab spanning the Terrain and Sculpt rows, and the page
+that is not showing is only hidden (`Slab`'s `hidden`: visibility hidden and `inert`), so the
+rack is exactly as tall on either page and Material and Water never move. The switch
+(`rack-page-land`, `rack-page-objects`) sits in the head of the first slab; the Objects slab's
+head shows the count ("3/12"). In the stacked editor the switch stays (the pages are modes of the
+viewport) and the page that is not showing leaves the layout; the phone viewer has no racks.
 
 ### `src/app/`, `src/main.tsx`, `src/export/` (wiring)
 
@@ -270,9 +361,34 @@ export function PagedSlab<T extends string>(props: {
   the troughs; `withWaterSwitched`). Fog that is on keeps its share of the land across a
   terrain change (`withFogForTerrain` in src/app/skySun.ts). Reset view returns to the default yaw
   and fov with the current preset's framing.
+- Objects (src/app/objectEdits.ts, src/app/engine.ts): `withObjectAdded`, `withObjectRemoved`,
+  `withObjectDuplicated` and `withObjectChanged` are pure recipes through `normalizeObject` that
+  return the same scene when nothing changes. The engine owns the selection
+  (`subscribeSelection`, `getSelection`, `setSelection`; UI state, never in the scene or a link)
+  and object mode (`setObjectMode`, on while the Objects page shows outside the phone viewer;
+  turning it off clears the selection). `addObject(kind)` drops `DEFAULT_OBJECT` where the ray
+  through the frame's centre meets the land (`pickTerrain`, `dropSpot`, `liftToWater`) and
+  selects it. In object mode a primary press without Alt picks with `pickObject` and
+  `pickTerrain` through one `screenRay`; an object nearer than the land is selected and dragged
+  on the horizontal plane through its base (u, v on the link grid, one undo step,
+  `coalesceKey: 'object-move'`, a gesture however long it pauses); any other press orbits, and a
+  click (within 4 px and 300 ms) there clears the selection. A drag ends when the selection leaves
+  its object (Escape, Delete) or anything else changes that object (undo, a pasted link), so it
+  never moves another one. On the Land page a drag always orbits or sculpts. The selection
+  follows its object through undo and redo (found again unchanged elsewhere, or edited in place)
+  and clears otherwise. While an object is selected the preview draws a ring around its base on
+  the horizontal plane through it (`setBrushCursor` mode `'select'` with `y`). The engine
+  publishes whether the preview still lacks the objects (`subscribeObjectsPreparing`,
+  `getObjectsPreparing`) for the viewport badge. Keys: Delete or Backspace (without Ctrl, Cmd, Alt
+  or Shift) delete the selected object on the Objects page; Escape closes the link fallback, then
+  leaves a render, then clears the selection (`escapeTarget` in src/app/shortcuts.ts); a tool key
+  (1 to 4) brings back the Land page. When Delete or Escape removes the control holding the
+  keyboard focus, the Objects slab moves the focus to a chip (or the first Add socket). A terrain preset or Randomize (`withTerrainSeed`) keeps the objects, which sit on the new
+  ground.
 - Camera and undo: camera moves (orbit, wheel, keys, trackball, Reset view) are not undo steps
-  (`history: 'skip'`). Slider and sun-dome gestures call `endCoalesce()` when they end, so two
-  separate drags are two undo steps.
+  (`history: 'skip'`). Slider, sun-dome and object-drag gestures update with `gesture: true` and
+  call `endCoalesce()` when they end, so a drag held still is one undo step and two separate
+  drags are two.
 - Water guard: src/app/waterGuard.ts `keepEyeAboveWater` raises the pitch (and the distance if
   needed) so the eye stays `EYE_WATER_MARGIN` (0.05) above the water, in the same update as any
   water or camera change made from the UI (and as a history-skip follow-up after undo/redo).
@@ -304,24 +420,34 @@ export function PagedSlab<T extends string>(props: {
 
 - `index.html`: the app. `render-test.html`: renderer look-dev page (renders a scene preview and,
   with `#final`, a small final render; hash options for every scene field, including `cover`,
-  `cloudh`, `fog`, `fogh` and `atm=<sky id>` for the atmosphere, are listed in
-  src/render/renderTest.ts). `ui-lab.html`: component gallery with mock data.
+  `cloudh`, `fog`, `fogh` and `atm=<sky id>` for the atmosphere, and `objs=none|one|demo|worst|tall`
+  or a list of objects, with `compile`, `bench`, `nancheck` and `patch`, are listed in
+  src/render/renderTest.ts). `ui-lab.html`: component gallery with mock data (`#objects`,
+  `#selected` and `#full` show the Objects page).
   Only `index.html` is part of the production build.
 - Every page sets `window.__cairn = { ready: true, ... }` when it has drawn, or `{ error }`.
   The app adds functions for tests: `scene()`, `status()`, `previewMs()`, `heights()` (a
   checksum of the live heightmap), `frames()` (preview frames drawn), `frame()` (the
-  `getFrameFit()` rect) and `lastToast()` (the text of the latest toast, kept after it fades).
+  `getFrameFit()` rect), `lastToast()` (the text of the latest toast, kept after it fades),
+  `selection()` (the selected object or null), `objectCentres()` (each object's bounding-sphere
+  centre on the live heightmap) and `objectsPending()` (the preview still lacks the scene's objects).
 - `node scripts/e2e.mjs [--shots]` (`npm run e2e`) drives the PRD's core flow through the real
   interface with the `data-testid`s (see the header comment), then the review fixes on fresh
   pages (frame guides, undo and the camera, water extremes, Dunes, damaged links, the sculpt
   cap, phone and short or narrow windows) and the atmosphere (Sun and Air pages, fog and cloud
   pixel checks, a fogged link on desktop and phone, both rack pages at six sizes with every slab
-  title on one line, the Sky & light accessibility tree on the desktop and stacked): 77 checks,
-  non-zero exit on any failure.
+  title on one line, the Sky & light accessibility tree on the desktop and stacked) and the objects
+  (the Objects page and its controls, picking, dragging, Delete, Escape, the tool keys, sculpting
+  under an object, links with objects on desktop and phone, the worst-case link's orbit and render,
+  the Objects page at four laptop sizes and in the stacked editor, and the objects verification
+  round: gestures held still, Delete and Escape during a drag, the keyboard focus, picking against
+  the drawn silhouettes, a compile failure, a render waiting for its program): 113 checks, non-zero exit on
+  any failure.
 - Unit and property tests sit next to their modules (`src/**/*.test.ts`, Node only); the list
   of files and the spec each serves is in `.kiro/steering/structure.md`. The PRD properties:
   P1 `src/scene/serialize.test.ts`, P2 `src/terrain/generate.test.ts`, P3
-  `src/terrain/brush.test.ts`, P4 `src/materials/blend.test.ts`.
+  `src/terrain/brush.test.ts`, P4 `src/materials/blend.test.ts`; and the objects spec's P5
+  `src/scene/serialize.test.ts`.
 - `node scripts/smoke.mjs --page <path> --out shots/<name>.png [--eval <js>]` starts Vite,
   opens the page in headless Chrome on the real GPU, waits for `__cairn.ready`, fails on console
   errors (shader compile errors), and saves a screenshot you can open and look at.
@@ -333,14 +459,16 @@ Measured on the dev machine's AMD Radeon integrated GPU on Nov 28 (how each is c
 
 - Live preview: 30 fps or better on an integrated GPU at the default preview scale. Measured
   120-135 fps on `render-test.html#bench` at 1440 x 900, and 59.8 fps (the display's rate)
-  while orbiting in the app.
+  while orbiting in the app. With objects (Nov 29): 14.6-14.8 ms a frame for the six-object
+  demo and 24.8-25.0 ms for twelve of the largest on `#bench`, and the worst-case link still
+  orbits at 59.2 fps in the app.
 - Final render: 1280 x 720 with shadows, haze and reflections, coarse to fine, in under 20 s.
-  Measured 3.9-4.1 s with all 32 samples.
+  Measured 3.9-4.1 s with all 32 samples; the worst-case objects link 4.9 s in the app.
 - Terrain generation: under 50 ms for 256² (measured 17-36 ms per preset); a brush dab and its
   patch upload well under 4 ms (measured at most 0.15 ms and 0.6 ms).
 - Production bundle: under 400 kB of JS gzipped (measured 131.5 kB; 134.7 kB on Nov 29 with the
-  atmosphere), no external network
-  requests at runtime (measured: none).
+  atmosphere, 150.6 kB with objects), no external network requests at runtime (measured: none,
+  also with objects).
 
 ## Originality guardrails
 

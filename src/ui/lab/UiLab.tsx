@@ -1,16 +1,18 @@
 /**
  * Dev-only gallery (ui-lab.html): the full studio shell with mock props and a CSS-painted
  * stand-in for the viewport, in each important state. Pick a state with the switcher or
- * the hash (#idle, #rendering, #result, #toast, #link, #narrow); add "&clean" to hide the
- * switcher for screenshots. It never imports the renderer, terrain or store modules.
+ * the hash (#idle, #rendering, #result, #toast, #link, #narrow, #objects for the Objects page
+ * with nothing selected, #selected for it with an object selected, #full for twelve objects);
+ * add "&clean" to hide the switcher for screenshots. It never imports the renderer, terrain or
+ * store modules.
  */
 import { useEffect, useMemo, useState } from 'react';
 import { Studio } from '../Studio';
 import type { StudioActions, StudioModel } from '../types';
-import { mockModel } from './mockData';
+import { mockModel, mockObjects } from './mockData';
 import './lab.css';
 
-const STATES = ['idle', 'rendering', 'result', 'toast', 'link', 'narrow'] as const;
+const STATES = ['idle', 'rendering', 'result', 'toast', 'link', 'narrow', 'objects', 'selected', 'full'] as const;
 type LabState = (typeof STATES)[number];
 
 function readHash(): { state: LabState; clean: boolean } {
@@ -47,6 +49,15 @@ function modelFor(state: LabState, base: StudioModel): StudioModel {
       return { ...base, toast: { id: 1, text: 'Link copied to the clipboard' } };
     case 'link':
       return { ...base, linkFallback: `${location.origin}/#scene=eNqrVkrOz0vOz0nV0lFQKkktLlGyUjI0MjYxNTE2tlSqBQB2zAmC` };
+    case 'objects':
+      return { ...base, leftPage: 'objects', objects: { ...base.objects, selected: null } };
+    case 'selected':
+      return { ...base, leftPage: 'objects', objects: { ...base.objects, selected: base.objects.selected ?? 1 } };
+    case 'full': {
+      const one = mockObjects().objects;
+      const objects = Array.from({ length: 12 }, (_, i) => ({ ...one[i % one.length], u: 0.3 + (i % 4) * 0.12 }));
+      return { ...base, leftPage: 'objects', objects: { ...base.objects, objects, selected: 4 } };
+    }
     default:
       return base;
   }
@@ -65,6 +76,13 @@ export function UiLab() {
 
   const actions = useMemo<StudioActions>(() => {
     const patch = (fn: (m: StudioModel) => StudioModel) => setModel(fn);
+    const editSelected = (change: Partial<StudioModel['objects']['objects'][number]>) =>
+      patch((m) => {
+        const i = m.objects.selected;
+        if (i === null) return m;
+        const objects = m.objects.objects.map((o, j) => (j === i ? { ...o, ...change } : o));
+        return { ...m, objects: { ...m.objects, objects } };
+      });
     return {
       onTerrainPreset: (id) => patch((m) => ({ ...m, terrain: { ...m.terrain, preset: id, strokeCount: 0 } })),
       onRandomize: () =>
@@ -99,6 +117,37 @@ export function UiLab() {
       onUndo: () => undefined,
       onRedo: () => undefined,
       onDismissLinkFallback: () => (location.hash = 'idle'),
+      onLeftPage: (page) => (location.hash = page === 'objects' ? 'objects' : 'idle'),
+      onAddObject: (kind) => {
+        patch((m) => {
+          const objects = [...m.objects.objects, { ...m.objects.objects[0], kind, u: 0.5, v: 0.5 }].slice(0, m.objects.max);
+          return { ...m, objects: { ...m.objects, objects, selected: objects.length - 1 } };
+        });
+        location.hash = 'selected';
+      },
+      onSelectObject: (selected) => {
+        patch((m) => ({ ...m, objects: { ...m.objects, selected } }));
+        location.hash = selected === null ? 'objects' : 'selected';
+      },
+      onDuplicateObject: () => {
+        patch((m) => {
+          const i = m.objects.selected;
+          if (i === null || m.objects.objects.length >= m.objects.max) return m;
+          const objects = [...m.objects.objects, m.objects.objects[i]];
+          return { ...m, objects: { ...m.objects, objects, selected: objects.length - 1 } };
+        });
+        location.hash = 'selected';
+      },
+      onDeleteObject: () =>
+        patch((m) => {
+          const i = m.objects.selected;
+          if (i === null) return m;
+          return { ...m, objects: { ...m.objects, objects: m.objects.objects.filter((_, j) => j !== i), selected: null } };
+        }),
+      onObjectMaterial: (material) => editSelected({ material }),
+      onObjectSize: (size) => editSelected({ size }),
+      onObjectLift: (lift) => editSelected({ lift }),
+      onObjectTurn: (yaw) => editSelected({ yaw }),
     };
   }, []);
 

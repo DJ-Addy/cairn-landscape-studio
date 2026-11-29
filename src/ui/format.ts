@@ -29,8 +29,11 @@ export function formatDegrees(deg: number): string {
   return `${Math.round(deg)}°`;
 }
 
-export function stageLabel(stage: RenderStage, samples: number, targetSamples: number): string {
+export function stageLabel(stage: RenderStage, samples: number, targetSamples: number, objects = false): string {
   switch (stage) {
+    case 'preparing':
+      // Waiting for the render's shader program (first render with objects on a cold cache).
+      return objects ? 'Preparing objects' : 'Preparing';
     case 'coarse':
       return 'Blocking in';
     case 'medium':

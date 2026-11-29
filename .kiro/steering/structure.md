@@ -13,8 +13,8 @@ the code in `src/scene/` win; fix this file.
 ```text
 .
 ├── .kiro/
-│   ├── steering/          product, tech, structure (always), shaders (src/render/**),
-│   │                      look (auto), submission (manual)
+│   ├── steering/          product, tech, structure (always), shaders (src/render/** and
+│   │                      the CPU mirrors), look (auto), submission (manual)
 │   ├── specs/             one spec per feature: requirements.md, design.md, tasks.md
 │   │   ├── terrain/       generator, presets, sculpt brush, picking
 │   │   ├── sky/           sky presets, sun dome control, haze
@@ -23,7 +23,8 @@ the code in `src/scene/` win; fix this file.
 │   │   ├── export/        PNG download, share links
 │   │   ├── app-shell/     layout, interaction, history, keyboard, mobile view
 │   │   ├── atmosphere/    cloud deck controls, ground fog, the paged Sky & light slab
-│   │   └── objects/, sample-gallery/, terrain-shaping/   specced parity features
+│   │   ├── objects/       primitive objects: shapes, finishes, the Objects page, selection
+│   │   └── sample-gallery/, terrain-shaping/   specced parity features
 │   ├── hooks/             shader-smoke, spec-readme, property-tests
 │   └── settings/mcp.json  browser automation MCP server (Chrome DevTools)
 ├── .github/workflows/deploy.yml   test, build and deploy to GitHub Pages
@@ -36,6 +37,7 @@ the code in `src/scene/` win; fix this file.
 │   ├── smoke.mjs          headless render smoke test on the real GPU
 │   ├── e2e.mjs            the core flow and the review fixes through the real interface
 │   ├── e2e-image.mjs      PNG decoding and image checks for e2e.mjs
+│   ├── image-diff.mjs     compare two PNGs exactly (max channel difference, pixels that differ)
 │   └── readme-features.mjs  README feature list from the specs
 ├── src/
 │   ├── scene/             the Scene model: types, constants, math (shared contract),
@@ -43,10 +45,13 @@ the code in `src/scene/` win; fix this file.
 │   ├── terrain/           presets, generate, brush, heightfield, pick, thumbnail (pure, no DOM)
 │   ├── sky/               sky presets (UI swatches + shader parameters)
 │   ├── materials/         material definitions, blend.ts (CPU mirror of the GLSL blend)
+│   ├── objects/           object shapes, sdf.ts (CPU mirror of objects.glsl, picking), finishes,
+│   │                      placement rules, bench scenes (pure, no DOM)
 │   ├── render/            CairnRenderer, colour helpers, shaders/ (GLSL)
 │   ├── ui/                presentational React components, styles, icons (no renderer imports)
 │   ├── app/               wiring: store ↔ renderer ↔ UI, preview loop, keyboard, render jobs,
-│   │                      preset framing and looks, water guard, toasts, link notices, URL sync
+│   │                      preset framing and looks, water guard, toasts, link notices, URL sync,
+│   │                      object edits, object selection and dragging (engine.ts)
 │   ├── export/            PNG download and clipboard helpers
 │   └── main.tsx           boot
 ├── index.html             the app (the only page in the production build)
@@ -61,17 +66,20 @@ the code in `src/scene/` win; fix this file.
 ```text
 scene/types, constants, math   ← everyone may import these
 terrain, sky, materials        ← pure data and maths; import only scene/* (and render/color)
-render                          ← imports scene, terrain types, sky, materials; never ui or app
+objects                         ← pure; imports scene/*, terrain/heightfield and render/color
+render                          ← imports scene, terrain types, sky, materials, objects; never ui or app
 ui                              ← imports scene types and its own view-model types; never render
 app, main.tsx, export           ← wire everything together; the only place with side effects
 ```
 
 - `src/ui` components take props and callbacks. They do not import the renderer, the store or
-  the terrain module; `src/app` maps state into the view-model types in `src/ui/types.ts`.
+  the terrain or objects modules; `src/app` maps state into the view-model types in
+  `src/ui/types.ts` (the object kinds and finishes arrive as `ObjectsModel` options).
 - `src/terrain`, `src/materials/blend.ts` and `src/scene/serialize.ts` are pure and run in
   Node, which is what makes them property-testable.
-- The GLSL in `src/render/shaders/` and `src/materials/blend.ts` are two copies of one blend:
-  change both together (see `shaders.md`).
+- The GLSL in `src/render/shaders/` and `src/materials/blend.ts` are two copies of one blend,
+  and `objects.glsl` and `src/objects/sdf.ts` two copies of the object shapes: change each pair
+  together (see `shaders.md`).
 
 ## Module ownership
 
@@ -83,21 +91,22 @@ API in `docs/architecture.md`; if that API must change, change the spec's design
 | `src/terrain/` | `terrain` | `generateBase`, `applyDab`, `applyStroke`, `dabWork`, `strokeWork`, `buildHeightmap`, `pickTerrain`, `reliefThumbnail`, `TERRAIN_PRESETS` |
 | `src/sky/` | `sky`, `atmosphere` (suggested clouds and fog) | `SKY_PRESETS` |
 | `src/materials/` | `materials` | `MATERIALS`, `blendWeights` |
+| `src/objects/` | `objects` | `OBJECT_SHAPES`, `OBJECT_MATERIALS`, `sdfObject`, `objectOrigin`, `objectBound`, `terrainHeightAt`, `pickObject`, `dropSpot`, `duplicateSpot`, `liftToWater` (and `BENCH_OBJECTS` for render-test and e2e, never the app) |
 | `src/render/` | `renderer` | `CairnRenderer` (incl. `getFrameFit`), `RenderJob`, `RenderResult` |
-| `src/scene/` | `export` (serialize), `app-shell` (store, defaults), `renderer` (math: `frameFit`, `screenRay`), `atmosphere` (the `sky.atmosphere` block) | `normalizeScene`, `isDefaultAtmosphere`, `capStrokes`, `encodeScene`, `decodeScene`, `readSceneLink`, `sceneToUrl`, `sceneFromLocation`, `updateScene`, `endCoalesce`, `undo`, `redo`, `listenForSceneLinks`, `DEFAULT_ATMOSPHERE` |
-| `src/ui/`, `src/app/`, `src/main.tsx` | `app-shell` (`atmosphere` for `SkyPanel`'s Air page, `PagedSlab` and `skySun.ts`'s `withSkyPreset` / `withAtmosphere` / `withFogForTerrain`) | components (incl. the reusable `PagedSlab`), view-model types, boot |
+| `src/scene/` | `export` (serialize), `app-shell` (store, defaults), `renderer` (math: `frameFit`, `screenRay`), `atmosphere` (the `sky.atmosphere` block), `objects` (`Scene.objects`, `normalizeObject`, `DEFAULT_OBJECT`) | `normalizeScene`, `normalizeObject`, `isDefaultAtmosphere`, `capStrokes`, `encodeScene`, `decodeScene`, `readSceneLink`, `sceneToUrl`, `sceneFromLocation`, `updateScene`, `endCoalesce`, `undo`, `redo`, `listenForSceneLinks`, `DEFAULT_ATMOSPHERE`, `DEFAULT_OBJECT` |
+| `src/ui/`, `src/app/`, `src/main.tsx` | `app-shell` (`atmosphere` for `SkyPanel`'s Air page, `PagedSlab` and `skySun.ts`'s `withSkyPreset` / `withAtmosphere` / `withFogForTerrain`; `objects` for `ObjectsPanel`, the left rack's Land and Objects pages, `objectEdits.ts`, `withTerrainSeed` and the engine's selection and object mode) | components (incl. the reusable `SlabPager` and `PagedSlab`), view-model types, boot |
 | `src/export/` | `export` | PNG download, copy link |
 
 ## Tests live beside their modules
 
-`npm test` runs 18 files (195 tests on Nov 29). The four PRD properties are marked **P1** to
-**P4**; each test name starts with its id.
+`npm test` runs every test file below (22 files, 262 tests on Nov 29). The PRD properties are
+marked **P1** to **P4**, and the objects spec adds **P5**; each test name starts with its id.
 
 | File | Spec | Covers |
 | --- | --- | --- |
-| `src/scene/serialize.test.ts` | export, atmosphere | **P1** link round-trip (also with trailing punctuation and with clouds and fog), the frozen link format (`GOLDEN_PAYLOAD`), the atmosphere left out of the link at its default, garbage and cut links, `readSceneLink`, link length, deflate bombs |
-| `src/scene/validate.test.ts` | export, terrain, atmosphere | `normalizeScene` ranges, grids and idempotence (the atmosphere block included), the 60 000-point and replay-work stroke caps, `scenesEqual` |
-| `src/scene/store.test.ts` | app-shell | undo and redo, coalescing and `endCoalesce`, camera never an undo step, pasted links and `onInvalid` |
+| `src/scene/serialize.test.ts` | export, atmosphere, objects | **P1** link round-trip (also with trailing punctuation, clouds and fog, and objects), **P5** objects survive the link in order and normalize idempotently, the frozen link formats (`GOLDEN_PAYLOAD`, `GOLDEN_OBJECTS_PAYLOAD`), the atmosphere and an empty `objects` left out of the link, garbage and cut links, `readSceneLink`, link length (12 objects in 700 chars), deflate bombs |
+| `src/scene/validate.test.ts` | export, terrain, atmosphere, objects | `normalizeScene` ranges, grids and idempotence (the atmosphere block and the objects included), the 60 000-point and replay-work stroke caps, `scenesEqual` |
+| `src/scene/store.test.ts` | app-shell, objects | undo and redo, coalescing and `endCoalesce`, a gesture held still is one undo step, camera never an undo step, pasted links and `onInvalid` |
 | `src/scene/math.test.ts` | renderer | `frameFit` and `screenRay` with `fovScale`: the preview's frame rect shoots the final render's rays |
 | `src/terrain/generate.test.ts` | terrain | **P2** determinism, range and relief, preset character, Dunes as a low sand sea, generation time |
 | `src/terrain/brush.test.ts` | terrain | **P3** brush bounds, dirty rects, falloff, smoothing, dab spacing, `dabWork` |
@@ -106,15 +115,19 @@ API in `docs/architecture.md`; if that API must change, change the spec's design
 | `src/terrain/thumbnail.test.ts` | terrain | preset relief thumbnails |
 | `src/materials/blend.test.ts` | materials | **P4** blend weights, band behaviour |
 | `src/materials/materials.test.ts` | materials | the material table: five ids, finite colours, ordered thresholds |
+| `src/objects/sdf.test.ts` | objects | every shape's distance function on known points, the lowest point at y = 0, the bound property, turning, `terrainHeightAt` and its edge fade, `pickObject` hits, misses and time |
+| `src/objects/materials.test.ts` | objects | the six finishes: ids and labels, colours in range, glass and checker flags, generated swatches |
+| `src/objects/place.test.ts` | objects | `dropSpot`, `duplicateSpot`, `liftToWater`, the bench object sets normalized |
 | `src/sky/presets.test.ts` | sky, atmosphere | the sky preset table, suggested sun, haze, clouds and fog normalized, Clear in step with the default scene |
-| `src/render/render.test.ts` | renderer, atmosphere | half-float packing, shader assembly, uniforms for every preset and every cloud and fog setting, the neutral cloud tuple, the light under a closing deck, sample jitter |
-| `src/render/finalJob.test.ts` | renderer | the render job against a simulated GPU: tiles cover each pass once, time budget, hidden-tab time, progress never goes back |
+| `src/render/render.test.ts` | renderer, atmosphere, objects | half-float packing, shader assembly (the plain and objects sources differ only in `OBJECTS`), uniforms for every preset, every cloud and fog setting and 0 to 12 objects, `packObjects` and `seatObjects`, the objects program within 224 uniform vectors, the neutral cloud tuple, the light under a closing deck, sample jitter |
+| `src/render/finalJob.test.ts` | renderer, objects | the render job against a simulated GPU: tiles cover each pass once, time budget, hidden-tab time, progress never goes back, a program still compiling (the preparing stage, no samples lost to the wait) |
 | `src/ui/domeMath.test.ts` | sky, app-shell | sky dome geometry and compass, readout formats |
 | `src/app/sculptSync.test.ts` | terrain, app-shell | live sculpting replays exactly, terrain sync, the per-session sculpt budget |
 | `src/app/framing.test.ts` | terrain, sky, atmosphere | `PRESET_VIEWS` framing, `suggestedSun`, `withSkyPreset` and `withAtmosphere` (one undo step each), fog keeping its share of the land on Dunes |
-| `src/app/appLogic.test.ts` | app-shell, materials | the camera-above-water guard, keyboard shortcuts, the Dunes look and its water |
+| `src/app/appLogic.test.ts` | app-shell, materials, objects | the camera-above-water guard, keyboard shortcuts (Delete and Backspace without modifiers, the Escape order), the Dunes look and its water, a preset pick and Randomize keeping the objects |
+| `src/app/objectEdits.test.ts` | objects | add, remove, duplicate and change an object: cap and bad-index no-ops return the same scene, edits land on the link grid, one undo step per coalesced gesture |
 
-GPU behaviour is covered by `npm run smoke` and `npm run e2e` (`scripts/e2e.mjs`, 77 checks
+GPU behaviour is covered by `npm run smoke` and `npm run e2e` (`scripts/e2e.mjs`, 113 checks
 through the real interface).
 
 ## Naming

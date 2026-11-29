@@ -26,6 +26,18 @@
       "enabled": true
     },
     {
+      "name": "property-tests-objects",
+      "description": "When a file in src/objects/ is saved, run the objects tests: the bound property and surface points of every shape's distance function (the CPU mirror of objects.glsl), picking, the finish table and the placement rules.",
+      "trigger": "PostFileSave",
+      "matcher": "src[\\\\/]objects[\\\\/][^\\\\/]+\\.ts$",
+      "action": {
+        "type": "command",
+        "command": "npx vitest run src/objects --passWithNoTests"
+      },
+      "timeout": 120,
+      "enabled": true
+    },
+    {
       "name": "property-tests-materials",
       "description": "When a file in src/materials/ is saved, run the materials tests, including P4 (blend weights sum to 1 at every height and slope). The GLSL blend mirrors blend.ts, so this guards the shader too.",
       "trigger": "PostFileSave",

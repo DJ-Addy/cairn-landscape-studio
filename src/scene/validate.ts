@@ -30,16 +30,23 @@ import {
   HAZE_MAX,
   HAZE_MIN,
   HEIGHTMAP_SIZE,
+  OBJECT_COUNT_MAX,
+  OBJECT_LIFT_MAX,
+  OBJECT_LIFT_MIN,
+  OBJECT_SIZE_MAX,
+  OBJECT_SIZE_MIN,
   SUN_ELEVATION_MAX,
   SUN_ELEVATION_MIN,
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from './constants';
-import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE } from './defaults';
 import { clamp } from './math';
 import {
   BRUSH_MODES,
   MATERIAL_IDS,
+  OBJECT_KINDS,
+  OBJECT_MATERIAL_IDS,
   SCENE_VERSION,
   SKY_PRESET_IDS,
   TERRAIN_PRESET_IDS,
@@ -48,6 +55,7 @@ import {
   type BrushStroke,
   type CameraState,
   type Scene,
+  type SceneObject,
   type SkyState,
   type TerrainState,
   type WaterState,
@@ -74,7 +82,7 @@ export const MAX_STROKE_WORK = 20_000_000;
 
 /** Grid steps per unit for the quantized fields. */
 const ANGLE_STEPS = 10; // 0.1 degree
-const UNIT_STEPS = 1000; // haze, atmosphere, water level, camera distance: 0.001
+const UNIT_STEPS = 1000; // haze, atmosphere, water level, camera distance, object u, v, lift, size: 0.001
 const FOV_STEPS = 10; // 0.1 degree
 const STRENGTH_STEPS = 100; // 0.01
 
@@ -227,6 +235,42 @@ function normalizeCamera(x: unknown): CameraState {
   };
 }
 
+/**
+ * One placed object from anything: null for a value that is not a plain object; otherwise
+ * exactly the seven keys in link order, each read on its own (an unknown kind or material, or
+ * a missing or non-finite number, falls back to DEFAULT_OBJECT's), clamped and snapped to the
+ * link grid, with any other key dropped. The app's object edits go through here too, so an
+ * edit lands on the grid and a link reopens exactly what is on screen.
+ */
+export function normalizeObject(x: unknown): SceneObject | null {
+  if (!isRecord(x)) return null;
+  const d = DEFAULT_OBJECT;
+  return {
+    kind: memberOf(x.kind, OBJECT_KINDS, d.kind),
+    material: memberOf(x.material, OBJECT_MATERIAL_IDS, d.material),
+    u: gridNumber(x.u, d.u, 0, 1, UNIT_STEPS),
+    v: gridNumber(x.v, d.v, 0, 1, UNIT_STEPS),
+    lift: gridNumber(x.lift, d.lift, OBJECT_LIFT_MIN, OBJECT_LIFT_MAX, UNIT_STEPS),
+    size: gridNumber(x.size, d.size, OBJECT_SIZE_MIN, OBJECT_SIZE_MAX, UNIT_STEPS),
+    yaw: wrappedAngle(x.yaw, d.yaw),
+  };
+}
+
+/**
+ * The objects of a scene: [] unless the value is an array; elements that are not plain objects
+ * are skipped, and the walk stops after OBJECT_COUNT_MAX objects, so a hostile link with a huge
+ * array costs one short pass and keeps its first valid objects in order.
+ */
+function normalizeObjects(x: unknown): SceneObject[] {
+  if (!Array.isArray(x)) return [];
+  const out: SceneObject[] = [];
+  for (let i = 0; i < x.length && out.length < OBJECT_COUNT_MAX; i++) {
+    const obj = normalizeObject(x[i]);
+    if (obj) out.push(obj);
+  }
+  return out;
+}
+
 function normalizeUnchecked(input: unknown): Scene {
   const s = recordOrEmpty(input);
   return {
@@ -236,6 +280,8 @@ function normalizeUnchecked(input: unknown): Scene {
     material: { id: memberOf(recordOrEmpty(s.material).id, MATERIAL_IDS, DEFAULT_SCENE.material.id) },
     water: normalizeWater(s.water),
     camera: normalizeCamera(s.camera),
+    // Last, so a link's JSON carries the objects at its end (and leaves them out while empty).
+    objects: normalizeObjects(s.objects),
   };
 }
 

@@ -124,6 +124,8 @@ describe('swatches and labels', () => {
   });
 
   it('names every render stage', () => {
+    expect(stageLabel('preparing', 0, 32)).toBe('Preparing');
+    expect(stageLabel('preparing', 0, 32, true)).toBe('Preparing objects');
     expect(stageLabel('coarse', 0, 16)).toBe('Blocking in');
     expect(stageLabel('medium', 0, 16)).toBe('Refining');
     expect(stageLabel('full', 1, 16)).toBe('Full detail');

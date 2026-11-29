@@ -2,6 +2,7 @@ import { timingLimit } from '../testTiming';
 import { deflateSync, strToU8 } from 'fflate';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OBJECT_COUNT_MAX } from './constants';
 import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
 import {
@@ -13,7 +14,7 @@ import {
   sceneFromLocation,
   sceneToUrl,
 } from './serialize';
-import type { AtmosphereState, BrushStroke, Scene } from './types';
+import { OBJECT_KINDS, OBJECT_MATERIAL_IDS, type AtmosphereState, type BrushStroke, type Scene } from './types';
 import { normalizeScene } from './validate';
 
 /** Plain deflate, without the link dictionary. */
@@ -40,6 +41,8 @@ const GOLDEN_SCENE: Scene = {
   material: { id: 'sandstone' },
   water: { enabled: false, level: 0.31 },
   camera: { yaw: 187.3, pitch: 12.5, distance: 2.41, fov: 38 },
+  // The first release had no objects either: a link without them opens with none.
+  objects: [],
 };
 
 /**
@@ -55,6 +58,23 @@ const PRE_ATMOSPHERE_PAYLOADS: [string, Scene][] = [
     { ...DEFAULT_SCENE, sky: { preset: 'storm', sun: { azimuth: 100, elevation: 38 }, haze: 0.45, atmosphere: DEFAULT_ATMOSPHERE } },
   ],
 ];
+
+/**
+ * A link with objects, made once when objects were added (Nov 29, 2026) and never edited: it
+ * pins the object key names and their order in the link. If this stops decoding, links with
+ * objects that people have shared are broken: do not update the payload, fix the decoder.
+ */
+const GOLDEN_OBJECTS_PAYLOAD =
+  'rZRNDoIwFITvwhqblhbRtUfwBFprWvkpKfH-zistpibu2JEQZt7Hm3l_8UUj1X74XYkvaOKMT88704sGfon-Bx7JzvB15e8vo1OJejeR8TJbE6gL35Gq0YXgw8UGP9KbN7m255p-HWdKISaDe4IfpotboahBcRQsetPWNxemUnr2g1useVzj8Ujair6O4q3E-Kv4gTPOsZLswLHG6CAlQ4A2E5wtVLgw0dboPt6hKH9skY0oL7H5NDrj1PmsDbg1RqeOCRT9Aw';
+/** A Chrome sphere, a Polished stone cairn and a Checker ring on the default scene. */
+const GOLDEN_OBJECTS_SCENE: Scene = {
+  ...DEFAULT_SCENE,
+  objects: [
+    { kind: 'sphere', material: 'mirrorChrome', u: 0.59, v: 0.448, lift: 0, size: 0.12, yaw: 0 },
+    { kind: 'cairn', material: 'polishedStone', u: 0.412, v: 0.537, lift: -0.004, size: 0.06, yaw: 33.5 },
+    { kind: 'torus', material: 'checker', u: 0.655, v: 0.31, lift: 0.02, size: 0.09, yaw: 287.1 },
+  ],
+};
 
 /** A storm with a low deck and valley fog (the storm preset's suggestion). */
 const FOGGY_ATMOSPHERE: AtmosphereState = { clouds: { coverage: 0.9, altitude: 0.3 }, fog: { density: 0.4, height: 0.35 } };
@@ -208,6 +228,63 @@ describe('share link encoding', () => {
       }),
       { numRuns: 300 },
     );
+  });
+
+  it("P5: a scene's objects survive the link round trip, in order", () => {
+    fc.assert(
+      fc.property(arbScene, (s) => {
+        const back = decodeScene(encodeScene(s));
+        expect(back).toEqual(s);
+        expect(back?.objects).toEqual(s.objects);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('P5: normalizing objects is idempotent and keeps at most 12 in range', () => {
+    fc.assert(
+      fc.property(arbRawScene, (raw) => {
+        const s = normalizeScene(raw);
+        expect(normalizeScene(s)).toEqual(s);
+        expect(s.objects.length).toBeLessThanOrEqual(OBJECT_COUNT_MAX);
+        expect(sceneProblems(s)).toEqual([]);
+        expect(decodeScene(encodeScene(s))?.objects).toEqual(s.objects);
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('still opens the frozen link with objects', () => {
+    expect(decodeScene(GOLDEN_OBJECTS_PAYLOAD)).toEqual(GOLDEN_OBJECTS_SCENE);
+    expect(encodeScene(GOLDEN_OBJECTS_SCENE)).toBe(GOLDEN_OBJECTS_PAYLOAD);
+  });
+
+  it('a scene without objects leaves them out of the link; one with objects carries them', () => {
+    expect(encodeScene(normalizeScene({ ...DEFAULT_SCENE, objects: [] }))).toBe(encodeScene(DEFAULT_SCENE));
+    const { objects: _none, ...older } = DEFAULT_SCENE;
+    expect(encodeScene(older as Scene)).toBe(encodeScene(DEFAULT_SCENE));
+    expect(encodeScene(GOLDEN_OBJECTS_SCENE)).not.toBe(encodeScene(DEFAULT_SCENE));
+    // With a set atmosphere too: both blocks travel, and come back.
+    const both = normalizeScene({ ...GOLDEN_OBJECTS_SCENE, sky: { ...DEFAULT_SCENE.sky, atmosphere: FOGGY_ATMOSPHERE } });
+    expect(decodeScene(encodeScene(both))).toEqual(both);
+  });
+
+  it(`a scene with ${OBJECT_COUNT_MAX} objects encodes in at most 700 characters`, () => {
+    const objects = Array.from({ length: OBJECT_COUNT_MAX }, (_, i) => ({
+      kind: OBJECT_KINDS[i % OBJECT_KINDS.length],
+      material: OBJECT_MATERIAL_IDS[(i * 5) % OBJECT_MATERIAL_IDS.length],
+      u: 0.1 + i * 0.0713,
+      v: 0.9 - i * 0.0637,
+      lift: -0.05 + i * 0.0131,
+      size: 0.05 + i * 0.0277,
+      yaw: i * 27.37,
+    }));
+    const s = normalizeScene({ ...GOLDEN_SCENE, objects });
+    expect(s.objects).toHaveLength(OBJECT_COUNT_MAX);
+    const encoded = encodeScene(s);
+    console.info(`[scene] edited scene with 2 strokes and ${OBJECT_COUNT_MAX} objects: ${encoded.length} chars`);
+    expect(decodeScene(encoded)).toEqual(s);
+    expect(encoded.length).toBeLessThanOrEqual(700);
   });
 
   it('encodes the normalized scene, not the raw one', () => {

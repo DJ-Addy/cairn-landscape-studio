@@ -2,8 +2,8 @@
  * fast-check arbitraries for scene tests. Test-only: app code must never import this file.
  *
  * arbRawScene: anything a hostile or broken link could decode to (wrong types, out-of-range
- *   and non-finite numbers, missing fields, malformed strokes).
- * arbScene: valid, normalized scenes built from plausible raw input, strokes included.
+ *   and non-finite numbers, missing fields, malformed strokes and objects).
+ * arbScene: valid, normalized scenes built from plausible raw input, strokes and objects included.
  * sceneProblems: the invariant checker the tests assert with.
  */
 import fc from 'fast-check';
@@ -29,12 +29,25 @@ import {
   HAZE_MAX,
   HAZE_MIN,
   HEIGHTMAP_SIZE,
+  OBJECT_COUNT_MAX,
+  OBJECT_LIFT_MAX,
+  OBJECT_LIFT_MIN,
+  OBJECT_SIZE_MAX,
+  OBJECT_SIZE_MIN,
   SUN_ELEVATION_MAX,
   SUN_ELEVATION_MIN,
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from './constants';
-import { BRUSH_MODES, MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type Scene } from './types';
+import {
+  BRUSH_MODES,
+  MATERIAL_IDS,
+  OBJECT_KINDS,
+  OBJECT_MATERIAL_IDS,
+  SKY_PRESET_IDS,
+  TERRAIN_PRESET_IDS,
+  type Scene,
+} from './types';
 import { strokeWork } from '../terrain/brush';
 import { DEFAULT_ATMOSPHERE } from './defaults';
 import { MAX_STROKE_POINTS, MAX_STROKE_WORK, normalizeScene } from './validate';
@@ -54,8 +67,11 @@ const loose = <T>(arb: fc.Arbitrary<T>): fc.Arbitrary<unknown> =>
   fc.oneof({ arbitrary: arb, weight: 4 }, { arbitrary: wildValue, weight: 1 });
 
 const anyDouble = fc.double();
+/** Doubles in [min, max], and the integers in it (a range narrower than one, like an object's size, has none). */
 const nearDouble = (min: number, max: number): fc.Arbitrary<number> =>
-  fc.oneof(fc.double({ min, max, noNaN: true }), fc.integer({ min: Math.ceil(min), max: Math.floor(max) }));
+  Math.ceil(min) <= Math.floor(max)
+    ? fc.oneof(fc.double({ min, max, noNaN: true }), fc.integer({ min: Math.ceil(min), max: Math.floor(max) }))
+    : fc.double({ min, max, noNaN: true });
 
 /** Angles that stress wrapping and the 0.1 degree grid near 0 and 360. */
 const trickyAngle = fc.constantFrom(-0, -0.04, -0.05, -0.06, 0.05, 359.94, 359.95, 359.96, 359.99, 360, 360.04, 719.95, -359.96, -720);
@@ -83,7 +99,25 @@ const rawAtmosphere = fc.record(
   { requiredKeys: [] },
 );
 
-/** Wild scenes: missing fields, wrong types, out-of-range values, malformed strokes. */
+/**
+ * Wild objects: any key missing or of the wrong type, an unknown kind or material, numbers just
+ * outside their ranges or any double, and sometimes a key no object has.
+ */
+const rawObject = fc.record(
+  {
+    kind: loose(fc.constantFrom(...OBJECT_KINDS, 'pyramid')),
+    material: loose(fc.constantFrom(...OBJECT_MATERIAL_IDS, 'marble')),
+    u: loose(fc.oneof(nearDouble(-0.5, 1.5), anyDouble)),
+    v: loose(fc.oneof(nearDouble(-0.5, 1.5), anyDouble)),
+    lift: loose(fc.oneof(nearDouble(-0.3, 0.8), anyDouble)),
+    size: loose(fc.oneof(nearDouble(-0.1, 0.6), anyDouble)),
+    yaw: loose(fc.oneof(angle, anyDouble)),
+    colour: fc.constantFrom('red', 1, null),
+  },
+  { requiredKeys: [] },
+);
+
+/** Wild scenes: missing fields, wrong types, out-of-range values, malformed strokes and objects. */
 export const arbRawScene: fc.Arbitrary<unknown> = fc.oneof(
   {
     weight: 4,
@@ -124,6 +158,7 @@ export const arbRawScene: fc.Arbitrary<unknown> = fc.oneof(
             { requiredKeys: [] },
           ),
         ),
+        objects: loose(fc.array(fc.oneof(rawObject, wildValue), { maxLength: 15 })),
       },
       { requiredKeys: [] },
     ),
@@ -163,6 +198,23 @@ const plausibleAtmosphere = fc.oneof(
   },
 );
 
+/** Objects a user can place, of every kind and material, some values a little out of range. */
+const plausibleObject = fc.record({
+  kind: fc.constantFrom(...OBJECT_KINDS),
+  material: fc.constantFrom(...OBJECT_MATERIAL_IDS),
+  u: nearDouble(-0.05, 1.05),
+  v: nearDouble(-0.05, 1.05),
+  lift: nearDouble(OBJECT_LIFT_MIN - 0.05, OBJECT_LIFT_MAX + 0.05),
+  size: nearDouble(OBJECT_SIZE_MIN - 0.01, OBJECT_SIZE_MAX + 0.05),
+  yaw: angle,
+});
+
+/** Absent (an older link, or a scene without objects) or up to 14, so the cap trims too. */
+const plausibleObjects = fc.oneof(
+  { weight: 1, arbitrary: fc.constant(undefined) },
+  { weight: 3, arbitrary: fc.array(plausibleObject, { maxLength: 14 }) },
+);
+
 /** Plausible raw scenes: every field present, mostly in range, some values just outside. */
 const plausibleRawScene = fc.record({
   v: fc.constant(1),
@@ -185,6 +237,7 @@ const plausibleRawScene = fc.record({
     distance: nearDouble(0.5, 7),
     fov: nearDouble(20, 80),
   }),
+  objects: plausibleObjects,
 });
 
 /** Valid, normalized scenes, including sculpted ones. */
@@ -207,7 +260,7 @@ export function sceneProblems(s: Scene): string[] {
   };
   check(s.v === 1, 'v');
   const keys = (o: object): string => Object.keys(o).sort().join(',');
-  check(keys(s) === 'camera,material,sky,terrain,v,water', `scene keys ${keys(s)}`);
+  check(keys(s) === 'camera,material,objects,sky,terrain,v,water', `scene keys ${keys(s)}`);
 
   const t = s.terrain;
   check(Number.isInteger(t.seed) && t.seed >= 0 && t.seed <= 0xffffffff && !Object.is(t.seed, -0), `seed = ${t.seed}`);
@@ -252,5 +305,20 @@ export function sceneProblems(s: Scene): string[] {
   num(s.camera.pitch, CAMERA_PITCH_MIN, CAMERA_PITCH_MAX, 10, 'camera pitch');
   num(s.camera.distance, CAMERA_DISTANCE_MIN, CAMERA_DISTANCE_MAX, 1000, 'camera distance');
   num(s.camera.fov, CAMERA_FOV_MIN, CAMERA_FOV_MAX, 10, 'camera fov');
+
+  check(Array.isArray(s.objects), 'objects not an array');
+  if (Array.isArray(s.objects)) {
+    check(s.objects.length <= OBJECT_COUNT_MAX, `${s.objects.length} objects`);
+    s.objects.forEach((o, i) => {
+      check(keys(o) === 'kind,lift,material,size,u,v,yaw', `object ${i} keys ${keys(o)}`);
+      check(OBJECT_KINDS.includes(o.kind), `object ${i} kind ${o.kind}`);
+      check(OBJECT_MATERIAL_IDS.includes(o.material), `object ${i} material ${o.material}`);
+      num(o.u, 0, 1, 1000, `object ${i} u`);
+      num(o.v, 0, 1, 1000, `object ${i} v`);
+      num(o.lift, OBJECT_LIFT_MIN, OBJECT_LIFT_MAX, 1000, `object ${i} lift`);
+      num(o.size, OBJECT_SIZE_MIN, OBJECT_SIZE_MAX, 1000, `object ${i} size`);
+      num(o.yaw, 0, 359.9, 10, `object ${i} yaw`);
+    });
+  }
   return problems;
 }

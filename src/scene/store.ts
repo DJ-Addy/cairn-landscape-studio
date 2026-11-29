@@ -35,6 +35,13 @@ export interface UpdateOptions {
    * COALESCE_WINDOW_MS of the last, until endCoalesce() closes the group (end of the gesture).
    */
   coalesceKey?: string;
+  /**
+   * With coalesceKey: this update belongs to a gesture whose end always calls endCoalesce() (a
+   * slider drag, a sun drag, an object drag). It merges with the open group of its key however
+   * long ago that group's last update came, so a drag that pauses to judge the result is still
+   * one undo step. Only endCoalesce(), an update with another key or none, undo and redo close it.
+   */
+  gesture?: boolean;
 }
 
 export interface HistoryState {
@@ -125,8 +132,8 @@ export function updateScene(recipe: (s: Scene) => Scene, opts: UpdateOptions = {
   if (opts.history !== 'skip' && !onlyCameraDiffers(next, current)) {
     const now = Date.now();
     const key = opts.coalesceKey;
-    const merges =
-      key !== undefined && group !== null && group.key === key && now - group.at <= COALESCE_WINDOW_MS && past.length > 0;
+    const recent = opts.gesture === true || (group !== null && now - group.at <= COALESCE_WINDOW_MS);
+    const merges = key !== undefined && group !== null && group.key === key && recent && past.length > 0;
     if (!merges) {
       past.push(current);
       if (past.length > HISTORY_LIMIT) past.splice(0, past.length - HISTORY_LIMIT);

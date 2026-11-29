@@ -2,22 +2,39 @@
  * The studio engine: everything between the scene store and the renderer that is not React.
  * It owns the canvas and the CairnRenderer, keeps the live heightmap in sync, runs the
  * on-demand preview loop, turns pointer input on the viewport into orbit, zoom and sculpt
- * strokes, and drives the final render job.
+ * strokes, and drives the final render job. On the Objects page (object mode) it also owns the
+ * object selection, and a press on an object selects it and drags it across the land.
  */
-import { CairnRenderer, type RenderJob, type RenderProgress, type RenderResult } from '../render/renderer';
+import {
+  dropSpot,
+  liftToWater,
+  OBJECT_SHAPES,
+  objectBound,
+  objectOrigin,
+  pickObject,
+  terrainHeightAt,
+  type ObjectHit,
+} from '../objects';
+import { CairnRenderer, type CursorMode, type RenderJob, type RenderProgress, type RenderResult } from '../render/renderer';
 import {
   CAMERA_DISTANCE_MAX,
   CAMERA_DISTANCE_MIN,
   CAMERA_PITCH_MAX,
   CAMERA_PITCH_MIN,
   FINAL_RENDER_SAMPLES,
+  HEIGHT_SCALE,
+  HEIGHTMAP_SIZE,
+  OBJECT_COUNT_MAX,
+  WORLD_HALF,
 } from '../scene/constants';
-import { cameraBasis, clamp, screenRay, type FrameFit } from '../scene/math';
-import { getScene, subscribe, updateScene } from '../scene/store';
-import type { BrushMode, Scene } from '../scene/types';
+import { DEFAULT_OBJECT } from '../scene/defaults';
+import { cameraBasis, clamp, screenRay, type FrameFit, type Vec3 } from '../scene/math';
+import { endCoalesce, getScene, subscribe, updateScene } from '../scene/store';
+import type { BrushMode, ObjectKind, Scene, SceneObject } from '../scene/types';
 import { pickTerrain, type TerrainHit } from '../terrain';
 import { downloadBlob, renderFileName } from '../export/download';
 import type { RenderStatus, Tool } from '../ui/types';
+import { withObjectAdded, withObjectChanged } from './objectEdits';
 import { budgetFits, quantizeBrush, StrokeRecorder, strokeBudget } from './strokeRecorder';
 import { showToast } from './toasts';
 import { TerrainSync } from './terrainSync';
@@ -29,6 +46,17 @@ const ORBIT_GAIN = 0.3;
 const PROGRESS_INTERVAL_MS = 90;
 /** Once the view has been still this long (no button held), draw one full-resolution frame. */
 const SETTLE_MS = 160;
+/** A press that moves the pointer less than this (CSS px) on an object selects it without moving it. */
+const DRAG_START_PX = 3;
+/** A press released within this distance (CSS px) and time of where it began is a click (objects spec R8.4). */
+const CLICK_PX = 4;
+const CLICK_MS = 300;
+/** The selection ring sits a little outside the object's bound, so it reads around the base. */
+const RING_MARGIN = 1.08;
+const RING_PAD_TEXELS = 1.5;
+const VIEWPORT_LABEL = 'Landscape viewport. Drag to orbit, scroll to zoom. With the viewport focused, arrow keys orbit and plus or minus zoom.';
+const VIEWPORT_LABEL_OBJECTS =
+  'Landscape viewport. Click an object to select it and drag it to move it; drag elsewhere to orbit, scroll to zoom.';
 /** Shown when a stroke would take the scene past what a share link can carry. */
 export const SCULPT_LIMIT_NOTICE = 'This scene holds as much sculpting as a share link can carry. Undo a stroke to sculpt more.';
 
@@ -42,7 +70,41 @@ interface Cursor {
   u: number;
   v: number;
   radius: number;
-  mode: BrushMode;
+  mode: CursorMode;
+  /** 'select': world y of the plane the ring lies on (the selected object's base). */
+  y?: number;
+}
+
+/** An object being dragged: the horizontal plane through its base, the point grabbed on it, and where it started. */
+interface ObjectDrag {
+  index: number;
+  planeY: number;
+  grabX: number;
+  grabZ: number;
+  u: number;
+  v: number;
+  downX: number;
+  downY: number;
+  /** True once the pointer has moved DRAG_START_PX: a plain click selects without moving. */
+  moving: boolean;
+  /**
+   * The object as the drag last left it (or found it). Any other change to the object at its
+   * index (a delete, undo, a pasted link) ends the drag, so it never moves another object.
+   */
+  last: SceneObject;
+}
+
+function sameObject(a: SceneObject, b: SceneObject): boolean {
+  return a.kind === b.kind && a.material === b.material && a.u === b.u && a.v === b.v && a.lift === b.lift && a.size === b.size && a.yaw === b.yaw;
+}
+
+/** Where a ray meets the horizontal plane y, or null when it runs parallel to it or away from it. */
+function onPlane(ray: { origin: Vec3; dir: Vec3 }, y: number): Vec3 | null {
+  const dy = ray.dir[1];
+  if (Math.abs(dy) < 1e-6) return null;
+  const t = (y - ray.origin[1]) / dy;
+  if (!(t > 0) || !Number.isFinite(t)) return null;
+  return [ray.origin[0] + ray.dir[0] * t, y, ray.origin[2] + ray.dir[2] * t];
 }
 
 export interface EngineHooks {
@@ -75,6 +137,19 @@ export class Engine {
   private hover: { x: number; y: number } | null = null;
   private hoverDirty = false;
 
+  /** On the Objects page: the viewport selects and drags objects (decisions.md item 7). */
+  private objectMode = false;
+  private selection: number | null = null;
+  private readonly selectionListeners = new Set<() => void>();
+  private objectDrag: ObjectDrag | null = null;
+  /** The last primary press in object mode, to tell a click on empty ground from an orbit drag. */
+  private press: { x: number; y: number; at: number } | null = null;
+  /** The pointer rests on an object (object mode), for the canvas cursor. */
+  private hoverObject = false;
+  /** The latest preview frame lacked the scene's objects (their program is compiling): the UI says so. */
+  private objectsPreparing = false;
+  private readonly preparingListeners = new Set<() => void>();
+
   private readonly pointers = new Map<number, { x: number; y: number }>();
   private stroke: StrokeRecorder | null = null;
   private orbitDrag = false;
@@ -102,10 +177,7 @@ export class Engine {
     // It takes arrow and +/- keys itself, so it is an application region, not an image.
     canvas.setAttribute('role', 'application');
     canvas.setAttribute('aria-roledescription', '3D viewport');
-    canvas.setAttribute(
-      'aria-label',
-      'Landscape viewport. Drag to orbit, scroll to zoom. With the viewport focused, arrow keys orbit and plus or minus zoom.',
-    );
+    canvas.setAttribute('aria-label', VIEWPORT_LABEL);
     this.canvas = canvas;
     this.renderer = new CairnRenderer(canvas);
     this.scene = getScene();
@@ -176,6 +248,91 @@ export class Engine {
     this.viewOnly = viewOnly;
     this.hoverDirty = true;
     this.updateCanvasCursor();
+  }
+
+  /**
+   * The Objects page is showing (and this is not the phone viewer): a press on an object selects
+   * it and drags it. Turning it off ends any drag and clears the selection (objects spec R8.6).
+   */
+  setObjectMode(on: boolean): void {
+    if (on === this.objectMode) return;
+    this.endObjectDrag();
+    this.objectMode = on;
+    if (!on) this.setSelection(null);
+    // Objects are about to be added: their programs compile from now on, not after the plain final.
+    else this.renderer.prepareObjects();
+    this.hoverObject = false;
+    this.hoverDirty = true;
+    this.canvas.setAttribute('aria-label', on ? VIEWPORT_LABEL_OBJECTS : VIEWPORT_LABEL);
+    this.updateCanvasCursor();
+  }
+
+  readonly subscribeSelection = (listener: () => void): (() => void) => {
+    this.selectionListeners.add(listener);
+    return () => this.selectionListeners.delete(listener);
+  };
+
+  /** The selected object's index, or null. UI state: never part of the scene or its link. */
+  readonly getSelection = (): number | null => this.selection;
+
+  /** Selects an object (only in object mode, and only an index that exists), or clears with null. */
+  setSelection(index: number | null): void {
+    const valid = this.objectMode && index !== null && Number.isInteger(index) && index >= 0 && index < this.scene.objects.length;
+    const next = valid ? index : null;
+    if (next === this.selection) return;
+    // A drag moves the selected object only: clearing or changing the selection (Escape, Delete)
+    // ends it, and its moves so far stay one undo step.
+    if (this.objectDrag && next !== this.objectDrag.index) this.endObjectDrag();
+    // Another object means another gesture: a slider drag on one never merges with one on the next.
+    endCoalesce();
+    this.selection = next;
+    this.hoverDirty = true;
+    for (const l of [...this.selectionListeners]) l();
+  }
+
+  /**
+   * Adds an object of this kind where the ray through the centre of the final frame meets the
+   * land (the middle of the tile when it misses), stepped clear of objects already there and
+   * lifted to the water surface when it would land under the water; one undo step; selects it.
+   */
+  addObject(kind: ObjectKind): void {
+    const s = this.scene;
+    if (!this.objectMode || s.objects.length >= OBJECT_COUNT_MAX) return;
+    const basis = cameraBasis(s.camera);
+    const hit = pickTerrain(this.sync.heights, basis.position, basis.forward);
+    const at = dropSpot(s.objects, hit ? { u: hit.u, v: hit.v } : { u: 0.5, v: 0.5 });
+    let lift = DEFAULT_OBJECT.lift;
+    if (s.water.enabled) {
+      const base = terrainHeightAt(this.sync.heights, (2 * at.u - 1) * WORLD_HALF, (2 * at.v - 1) * WORLD_HALF);
+      lift = Math.max(lift, liftToWater(base, s.water.level * HEIGHT_SCALE));
+    }
+    updateScene((sc) => withObjectAdded(sc, { ...DEFAULT_OBJECT, kind, u: at.u, v: at.v, lift }));
+    if (this.scene.objects.length > s.objects.length) this.setSelection(this.scene.objects.length - 1);
+  }
+
+  /** Test hook: each object's bounding-sphere centre in world space, seated on the live heightmap. */
+  objectCentres(): Vec3[] {
+    return this.scene.objects.map((o) => objectBound(o, objectOrigin(this.sync.heights, o)).centre);
+  }
+
+  /** Test hook: the scene has objects but the preview still draws without them (their program is compiling). */
+  objectsPending(): boolean {
+    return this.renderer.objectsPending();
+  }
+
+  readonly subscribeObjectsPreparing = (listener: () => void): (() => void) => {
+    this.preparingListeners.add(listener);
+    return () => this.preparingListeners.delete(listener);
+  };
+
+  /** True while the live preview shows the scene without its objects because their program is compiling. */
+  readonly getObjectsPreparing = (): boolean => this.objectsPreparing;
+
+  private updateObjectsPreparing(): void {
+    const next = this.renderer.objectsPending();
+    if (next === this.objectsPreparing) return;
+    this.objectsPreparing = next;
+    for (const l of [...this.preparingListeners]) l();
   }
 
   setBrush(radius: number, strength: number): void {
@@ -269,6 +426,7 @@ export class Engine {
       samples: 0,
       targetSamples: FINAL_RENDER_SAMPLES,
       elapsedMs: 0,
+      objects: this.scene.objects.length > 0,
     });
     const job = this.renderer.startFinalRender({ onProgress: (p) => this.onProgress(token, p) });
     this.job = job;
@@ -328,6 +486,7 @@ export class Engine {
       samples: p.samples,
       targetSamples: p.targetSamples,
       elapsedMs: p.elapsedMs,
+      objects: prev.phase === 'rendering' ? prev.objects : undefined,
     });
   }
 
@@ -356,6 +515,8 @@ export class Engine {
 
   private setStatus(status: RenderStatus): void {
     this.status = status;
+    // Back in the preview: the selection ring (or brush) comes back without waiting for the pointer.
+    if (status.phase === 'idle') this.hoverDirty = true;
     for (const l of [...this.statusListeners]) l();
   }
 
@@ -375,6 +536,15 @@ export class Engine {
     }
     // A new view (wheel zoom, arrow keys, reset) moves the terrain under a resting pointer.
     if (next.camera !== prev.camera) this.hoverDirty = true;
+    if (next.objects !== prev.objects) {
+      // The selection ring follows its object; the selection follows undo, redo and links.
+      this.hoverDirty = true;
+      // Anything but the drag itself changing the dragged object (a delete, undo or redo, a
+      // pasted link) ends the drag, so it never goes on to move whatever now has that index.
+      const d = this.objectDrag;
+      if (d && next.objects[d.index] !== d.last) this.endObjectDrag();
+      this.followSelection(prev.objects, next.objects);
+    }
     this.renderer.setScene(next);
     this.dirty = true;
     // Editing anything leaves a running or finished render and returns to the preview.
@@ -399,6 +569,8 @@ export class Engine {
     if (this.hoverDirty) this.updateBrushCursor();
     if (this.job || this.status.phase !== 'idle' || this.renderer.mode !== 'preview') return;
     if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return;
+    // A scene with objects first shows the lit terrain; redraw once the objects program is ready.
+    if (this.renderer.pollObjects()) this.dirty = true;
     const now = performance.now();
     if (this.dirty) {
       this.dirty = false;
@@ -407,12 +579,30 @@ export class Engine {
       this.framesDrawn++;
       this.lastDrawAt = now;
       this.settled = this.previewScale >= 1;
+      this.updateObjectsPreparing();
     } else if (!this.settled && this.pointers.size === 0 && now - this.lastDrawAt >= SETTLE_MS) {
       // Interaction runs at the preview scale; the still frame sharpens to full resolution.
       this.settled = true;
       this.renderer.renderPreview({ scale: 1 });
     }
   };
+
+  /**
+   * Keeps the selection on its object when the objects change (objects spec R8.7): an object
+   * found again unchanged elsewhere (undo or redo of a delete) keeps it; one edited in place
+   * (a drag, a slider, the undo of either) keeps its index; anything else, an index past the end
+   * included, clears it.
+   */
+  private followSelection(prev: readonly SceneObject[], next: readonly SceneObject[]): void {
+    const i = this.selection;
+    if (i === null) return;
+    const was = prev[i];
+    if (!was) return this.setSelection(null);
+    const found = next.flatMap((o, j) => (sameObject(o, was) ? [j] : []));
+    if (found.length === 1) this.setSelection(found[0]);
+    else if (i < next.length && next[i].kind === was.kind) this.setSelection(i);
+    else this.setSelection(null);
+  }
 
   private applyPendingCamera(): void {
     const dYaw = this.pendingYaw;
@@ -440,15 +630,36 @@ export class Engine {
 
   // ------------------------------------------------------------ brush cursor and picking
 
-  private pick(clientX: number, clientY: number): TerrainHit | null {
+  /** The camera ray under a point of the canvas, through the preview's lens. */
+  private pointerRay(clientX: number, clientY: number): { origin: Vec3; dir: Vec3 } | null {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
     const ndcY = 1 - ((clientY - rect.top) / rect.height) * 2;
     // The preview widens its field of view so the final frame fits inside the canvas; pick through the same lens.
     const fovScale = this.renderer.getFrameFit().fovScale;
-    const ray = screenRay(cameraBasis(this.scene.camera), ndcX, ndcY, rect.width / rect.height, fovScale);
-    return pickTerrain(this.sync.heights, ray.origin, ray.dir);
+    return screenRay(cameraBasis(this.scene.camera), ndcX, ndcY, rect.width / rect.height, fovScale);
+  }
+
+  private pick(clientX: number, clientY: number): TerrainHit | null {
+    const ray = this.pointerRay(clientX, clientY);
+    return ray ? pickTerrain(this.sync.heights, ray.origin, ray.dir) : null;
+  }
+
+  /** The object under the pointer, if it is nearer than the land there (objects spec R8.1). */
+  private pickObjectAt(clientX: number, clientY: number): ObjectHit | null {
+    if (this.scene.objects.length === 0) return null;
+    const ray = this.pointerRay(clientX, clientY);
+    if (!ray) return null;
+    const hit = pickObject(this.scene.objects, this.sync.heights, ray.origin, ray.dir);
+    if (!hit) return null;
+    const ground = pickTerrain(this.sync.heights, ray.origin, ray.dir);
+    if (ground) {
+      const [x, y, z] = ground.position;
+      const t = Math.hypot(x - ray.origin[0], y - ray.origin[1], z - ray.origin[2]);
+      if (t < hit.t) return null;
+    }
+    return hit;
   }
 
   private sculpting(): boolean {
@@ -458,7 +669,15 @@ export class Engine {
   private updateBrushCursor(): void {
     this.hoverDirty = false;
     let next: Cursor | null = null;
-    if (this.sculpting() && this.hover && !this.orbitDrag && this.pinchSpread === 0) {
+    if (this.objectMode) {
+      next = this.selectionRing();
+      const idle = !this.orbitDrag && !this.objectDrag && this.pinchSpread === 0 && this.interactive();
+      const over = !!this.hover && idle && this.pickObjectAt(this.hover.x, this.hover.y) !== null;
+      if (over !== this.hoverObject) {
+        this.hoverObject = over;
+        this.updateCanvasCursor();
+      }
+    } else if (this.sculpting() && this.hover && !this.orbitDrag && this.pinchSpread === 0) {
       const hit = this.pick(this.hover.x, this.hover.y);
       if (hit) {
         const { radius } = quantizeBrush(this.brushRadius, this.brushStrength);
@@ -468,11 +687,26 @@ export class Engine {
     this.setCursor(next);
   }
 
+  /**
+   * A ring around the selected object's base, in the live preview only (R8.8). It lies on the
+   * horizontal plane through the base (the ground under its centre, raised by a positive lift),
+   * so on a ridge, a cliff or the water it still rings the object instead of streaking the land.
+   */
+  private selectionRing(): Cursor | null {
+    const i = this.selection;
+    const obj = i === null ? undefined : this.scene.objects[i];
+    if (!obj || this.status.phase !== 'idle') return null;
+    const r = OBJECT_SHAPES[obj.kind].bound.r * obj.size * RING_MARGIN; // world units
+    const ground = terrainHeightAt(this.sync.heights, (2 * obj.u - 1) * WORLD_HALF, (2 * obj.v - 1) * WORLD_HALF);
+    const y = Math.round((ground + Math.max(obj.lift, 0)) * 1e5) / 1e5;
+    return { u: obj.u, v: obj.v, radius: (r / (2 * WORLD_HALF)) * HEIGHTMAP_SIZE + RING_PAD_TEXELS, mode: 'select', y };
+  }
+
   private setCursor(next: Cursor | null): void {
     const c = this.cursor;
     const same =
       c === next ||
-      (c !== null && next !== null && c.u === next.u && c.v === next.v && c.radius === next.radius && c.mode === next.mode);
+      (c !== null && next !== null && c.u === next.u && c.v === next.v && c.radius === next.radius && c.mode === next.mode && c.y === next.y);
     if (same) return;
     this.cursor = next;
     this.renderer.setBrushCursor(next);
@@ -480,7 +714,14 @@ export class Engine {
   }
 
   private updateCanvasCursor(): void {
-    this.canvas.style.cursor = this.orbitDrag ? 'grabbing' : this.tool !== 'orbit' && !this.viewOnly ? 'crosshair' : 'grab';
+    this.canvas.style.cursor =
+      this.orbitDrag || this.objectDrag?.moving
+        ? 'grabbing'
+        : this.objectMode && (this.hoverObject || this.objectDrag)
+          ? 'move'
+          : this.tool !== 'orbit' && !this.viewOnly
+            ? 'crosshair'
+            : 'grab';
   }
 
   // ------------------------------------------------------------ pointer input
@@ -508,6 +749,8 @@ export class Engine {
 
     if (this.pointers.size >= 2) {
       this.endStroke();
+      this.endObjectDrag();
+      this.press = null;
       this.orbitDrag = false;
       this.pinchSpread = this.spread() || 1;
       this.hoverDirty = true;
@@ -525,6 +768,19 @@ export class Engine {
         }
         this.stroke = new StrokeRecorder(() => this.sync.heights, this.tool as BrushMode, this.brushRadius, this.brushStrength, budget);
         this.stroke.moveTo(hit.texelX, hit.texelY);
+        return;
+      }
+    }
+    // Objects page: a press on an object nearer than the land selects it and starts moving it;
+    // a press anywhere else orbits, and a click there clears the selection. Right and Alt orbit.
+    this.press = null;
+    if (this.objectMode && !this.viewOnly && e.button === 0 && !e.altKey) {
+      this.press = { x: e.clientX, y: e.clientY, at: performance.now() };
+      const hit = this.pickObjectAt(e.clientX, e.clientY);
+      if (hit) {
+        this.setSelection(hit.index);
+        this.startObjectDrag(hit.index, e.clientX, e.clientY);
+        this.updateCanvasCursor();
         return;
       }
     }
@@ -551,6 +807,10 @@ export class Engine {
       }
       return;
     }
+    if (this.objectDrag) {
+      this.moveObject(this.objectDrag, e.clientX, e.clientY);
+      return;
+    }
     if (this.stroke) {
       const events = e.getCoalescedEvents?.() ?? [];
       for (const ev of events.length > 0 ? events : [e]) {
@@ -570,6 +830,21 @@ export class Engine {
     if (this.pointers.size < 2) this.pinchSpread = 0;
     if (this.pointers.size === 0) {
       this.endStroke();
+      const press = this.press;
+      const dragged = this.objectDrag !== null;
+      this.press = null;
+      this.endObjectDrag();
+      // A click on empty ground clears the selection; an orbit drag keeps it (R8.4).
+      if (
+        this.objectMode &&
+        press &&
+        !dragged &&
+        e.type === 'pointerup' &&
+        Math.hypot(e.clientX - press.x, e.clientY - press.y) <= CLICK_PX &&
+        performance.now() - press.at <= CLICK_MS
+      ) {
+        this.setSelection(null);
+      }
       this.orbitDrag = false;
     } else if (this.pointers.size === 1 && !this.stroke) {
       // One finger left after a pinch: keep orbiting with it.
@@ -624,7 +899,63 @@ export class Engine {
     e.preventDefault();
   };
 
+  private startObjectDrag(index: number, clientX: number, clientY: number): void {
+    const obj = this.scene.objects[index];
+    if (!obj) return;
+    const origin = objectOrigin(this.sync.heights, obj);
+    const ray = this.pointerRay(clientX, clientY);
+    const grab = ray ? onPlane(ray, origin[1]) : null;
+    this.objectDrag = {
+      index,
+      planeY: origin[1],
+      grabX: grab ? grab[0] : origin[0],
+      grabZ: grab ? grab[2] : origin[2],
+      u: obj.u,
+      v: obj.v,
+      downX: clientX,
+      downY: clientY,
+      moving: false,
+      last: obj,
+    };
+  }
+
+  /**
+   * Moves the dragged object so the point grabbed on the horizontal plane through its base
+   * stays under the pointer (R8.2). u and v land on the link grid; the renderer seats the object
+   * on the land at every position. The whole drag is one undo step ('object-move', a gesture:
+   * however long it pauses, until endObjectDrag closes it).
+   */
+  private moveObject(d: ObjectDrag, clientX: number, clientY: number): void {
+    if (!d.moving) {
+      if (Math.hypot(clientX - d.downX, clientY - d.downY) < DRAG_START_PX) return;
+      d.moving = true;
+      this.updateCanvasCursor();
+    }
+    const ray = this.pointerRay(clientX, clientY);
+    const p = ray ? onPlane(ray, d.planeY) : null;
+    if (!p) return;
+    const u = d.u + (p[0] - d.grabX) / (2 * WORLD_HALF);
+    const v = d.v + (p[2] - d.grabZ) / (2 * WORLD_HALF);
+    const next = withObjectChanged(getScene(), d.index, { u, v });
+    const moved = next.objects[d.index];
+    if (!moved) return;
+    // Recorded before the store tells onStore, which ends the drag on any other change.
+    d.last = moved;
+    updateScene(() => next, { coalesceKey: 'object-move', gesture: true });
+  }
+
+  /** Ends an object drag; a drag that moved the object closes its undo step. */
+  private endObjectDrag(): void {
+    const d = this.objectDrag;
+    if (!d) return;
+    this.objectDrag = null;
+    if (d.moving) endCoalesce();
+    this.updateCanvasCursor();
+  }
+
   private releasePointers(): void {
+    this.endObjectDrag();
+    this.press = null;
     for (const id of this.pointers.keys()) {
       try {
         this.canvas.releasePointerCapture(id);

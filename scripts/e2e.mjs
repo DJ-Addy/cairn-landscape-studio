@@ -23,6 +23,19 @@
  * changing the preview where they should, one undo step per slider drag, a link that carries
  * clouds and fog (on the desktop and in the phone viewer), and both pages fitting their rack at
  * six laptop sizes with the core controls and Render on screen and every slab title on one line.
+ *
+ * And the objects spec: the Land | Objects switch, Add at the frame centre (its preview, its
+ * render, one undo step), the selected object's Size, Lift, finish and Duplicate (one undo step
+ * each), picking an object by its projected centre, dragging it, a click on empty ground, Delete,
+ * Escape (the render first, then the selection), a tool key back to Land, a drag on the Land page
+ * that orbits, sculpting under an object, a link that carries objects (desktop and phone viewer),
+ * the worst-case link (orbit at 30 fps, a 1280 x 720 render with all 32 samples in under 20 s,
+ * built in Node with the app's encoder), the objects showing within 3 s on a second load, and the
+ * Objects page fitting its rack at four laptop sizes and the stacked editor at two. And the
+ * objects verification round: a drag and a slider held still are one undo step each, Delete and
+ * Escape during a drag end it, the keyboard focus stays in the Objects slab, picking agrees with
+ * the silhouettes the GPU draws, an objects program that cannot be built leaves the preview at
+ * rest, and a render that waits for its program shows the frozen preview with its clock running.
  * Image checks live in scripts/e2e-image.mjs.
  *
  * Usage: node scripts/e2e.mjs [--headed] [--shots]   (--shots saves screenshots to shots/e2e-*.png)
@@ -31,7 +44,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodePng, imageDiff, imageStats, letterboxBox, noTileMoat, tileEdgeContrast } from './e2e-image.mjs';
+import { cameraBasis, decodePng, diffStats, imageDiff, imageStats, letterboxBox, noTileMoat, project, tileEdgeContrast } from './e2e-image.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const args = new Set(process.argv.slice(2));
@@ -602,7 +615,7 @@ async function studioChecks(browser, base) {
     page,
     () => {
       const st = window.__cairn.status();
-      return st.phase === 'result' || (st.phase === 'rendering' && st.stage !== 'coarse');
+      return st.phase === 'result' || (st.phase === 'rendering' && st.stage !== 'coarse' && st.stage !== 'preparing');
     },
     undefined,
     20_000,
@@ -1269,7 +1282,7 @@ async function atmosphereChecks(browser, base) {
   await tid('sky-tab-air').click();
   const airPage = await shown(['sky-dome', ...AIR_IDS]);
   const selected = await page.evaluate(() =>
-    [...document.querySelectorAll('[role="tab"]')].map((t) => `${t.dataset.testid}:${t.getAttribute('aria-selected')}`),
+    [...document.querySelectorAll('.slab--paged [role="tab"]')].map((t) => `${t.dataset.testid}:${t.getAttribute('aria-selected')}`),
   );
   // What a screen reader meets: a tab list with Air selected and exactly one panel, Air's.
   const aria = await page.locator('.slab--paged').ariaSnapshot();
@@ -1421,6 +1434,898 @@ async function atmosphereChecks(browser, base) {
   await ctx.close();
 }
 
+// ------------------------------------------------------------------ objects
+
+const OBJECT_KIND_IDS = ['sphere', 'cube', 'cylinder', 'cone', 'torus', 'cairn'];
+const OBJECT_FINISH_IDS = ['mirrorChrome', 'clearGlass', 'gold', 'polishedStone', 'matteClay', 'checker'];
+
+/** Every Objects page control while object `chip` is selected (objects spec R6.5). */
+const objectControlIds = (chip) => [
+  'rack-page-land',
+  'rack-page-objects',
+  ...OBJECT_KIND_IDS.map((k) => `object-add-${k}`),
+  `object-chip-${chip}`,
+  'object-duplicate',
+  'object-delete',
+  ...OBJECT_FINISH_IDS.map((m) => `object-material-${m}`),
+  'object-size',
+  'object-lift',
+  'object-turn',
+];
+
+/** #scene= links built in Node with the app's own encoder and the bench objects (task 7.1), never by clicking Add. */
+async function objectLinks(server, base) {
+  const { encodeScene } = await server.ssrLoadModule('/src/scene/serialize.ts');
+  const { DEFAULT_SCENE } = await server.ssrLoadModule('/src/scene/defaults.ts');
+  const { BENCH_OBJECTS } = await server.ssrLoadModule('/src/objects/benchScenes.ts');
+  const link = (objects) => `${base}#scene=${encodeScene({ ...DEFAULT_SCENE, objects })}`;
+  // Three demo objects in two matte finishes, on dry land (no reflections), for the pick masks.
+  const [sphere, , , , ring, cairn] = BENCH_OBJECTS.demo;
+  const dry = { ...DEFAULT_SCENE, water: { ...DEFAULT_SCENE.water, enabled: false } };
+  const pickSet = (material) => [sphere, ring, cairn].map((o) => ({ ...o, material }));
+  // Three objects in a row along the shore, for the drag and keyboard checks.
+  const row = BENCH_OBJECTS.demo.slice(0, 3).map((o, i) => (i === 0 ? { ...o, material: 'matteClay' } : o));
+  return {
+    worst: link(BENCH_OBJECTS.worst),
+    demo: link(BENCH_OBJECTS.demo),
+    demoScene: { ...DEFAULT_SCENE, objects: BENCH_OBJECTS.demo },
+    row: link(row),
+    pickMatte: `${base}#scene=${encodeScene({ ...dry, objects: pickSet('matteClay') })}`,
+    pickCheckerHash: `scene=${encodeScene({ ...dry, objects: pickSet('checker') })}`,
+  };
+}
+
+/**
+ * Waits until the preview draws the scene's objects (their program has compiled); how long that
+ * took. objectsPending() says whether the latest preview frame lacked them, so after an edit pass
+ * the frame count from before it: the wait starts once a frame has been drawn since.
+ */
+async function objectsShown(page, timeout = 30_000, framesBefore = null) {
+  const t0 = Date.now();
+  if (framesBefore !== null) {
+    await page.waitForFunction((f) => window.__cairn.frames() > f, framesBefore, { timeout, polling: 16 }).catch(() => {});
+  }
+  await page.waitForFunction(() => !window.__cairn.objectsPending(), null, { timeout, polling: 50 }).catch(() => {});
+  return { ms: Date.now() - t0, pending: await page.evaluate(() => window.__cairn.objectsPending()) };
+}
+
+/** A world point on the page (CSS px), through the preview's lens; null behind the eye. */
+async function onScreen(page, p, K) {
+  const st = await page.evaluate(() => ({ cam: window.__cairn.scene().camera, fit: window.__cairn.frame() }));
+  const cb = await page.locator('canvas').first().boundingBox();
+  if (!p || !cb || !st.fit) return null;
+  return project(cameraBasis(st.cam, K.CAMERA_TARGET_Y), p, { x: cb.x, y: cb.y, w: cb.width, h: cb.height }, st.fit.fovScale);
+}
+
+const centres = (page) => page.evaluate(() => window.__cairn.objectCentres());
+
+/** In the page: each object's bound centre on a heightmap rebuilt from the scene, as the engine should seat it. */
+function seatedCentres() {
+  return Promise.all([import('/src/terrain/index.ts'), import('/src/objects/index.ts')]).then(([t, o]) => {
+    const s = window.__cairn.scene();
+    const h = t.buildHeightmap(s.terrain);
+    return s.objects.map((obj) => o.objectBound(obj, o.objectOrigin(h, obj)).centre);
+  });
+}
+
+const sameCentres = (a, b) => a.length === b.length && a.every((c, i) => c.every((v, j) => Math.abs(v - b[i][j]) < 1e-6));
+
+/** Render, wait for the result, download the PNG and decode it. */
+async function renderPng(page) {
+  const t0 = Date.now();
+  await page.getByTestId('render').click();
+  await page.waitForFunction(() => window.__cairn.status().phase !== 'rendering', null, { timeout: 60_000, polling: 50 });
+  const wallMs = Date.now() - t0;
+  const status = await page.evaluate(() => window.__cairn.status());
+  if (status.phase !== 'result') return { status, wallMs, png: null };
+  const [download] = await Promise.all([page.waitForEvent('download', { timeout: 15_000 }), page.getByTestId('download-png').click()]);
+  return { status, wallMs, png: decodePng(readFileSync(await download.path())) };
+}
+
+/**
+ * Preview frames drawn per second while trusted mouse moves stream in faster than the display
+ * refreshes (the method of the core flow's orbit check, which explains why it is not awaited).
+ */
+async function streamOrbitFps(page, cx, cy, ms = 2500) {
+  const cdp = await page.context().newCDPSession(page);
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  const s0 = await page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now() }));
+  const sent = [];
+  const end = Date.now() + ms;
+  for (let i = 0; Date.now() < end; i++) {
+    sent.push(
+      cdp
+        .send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + Math.sin(i / 30) * 180, y: cy + Math.cos(i / 37) * 40, button: 'left', buttons: 1 })
+        .catch(() => {}),
+    );
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  const s1 = await page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now() }));
+  await Promise.all(sent);
+  await page.mouse.up();
+  await cdp.detach().catch(() => {});
+  return ((s1.f - s0.f) * 1000) / (s1.t - s0.t);
+}
+
+/**
+ * 24. Objects through the interface (1440 x 900, the default scene): the Land | Objects switch,
+ * Add at the frame centre and the render that shows it, the selected object's controls (one
+ * undo step each), picking and dragging in the viewport, Delete, Escape, the tool keys, a drag
+ * on the Land page, sculpting under an object, and a link that carries the objects.
+ * Returns the default scene's render, which the worst-case render is compared with.
+ */
+async function objectChecks(browser, base) {
+  const origin = base.replace(/\/$/, '');
+  const { ctx, page, ok } = await openApp(browser, base, 'objects', { viewport: { width: 1440, height: 900 } });
+  if (!check('objects: a fresh studio becomes ready', ok)) return ctx.close();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const tid = (id) => page.getByTestId(id);
+  const K = await appConstants(page);
+  const objects = () => page.evaluate(() => window.__cairn.scene().objects);
+  const selection = () => page.evaluate(() => window.__cairn.selection());
+  const canvas = page.locator('canvas').first();
+  await page.mouse.move(5, 5);
+
+  // The default scene's render before any object: what the object renders are compared with.
+  const plain = await renderPng(page);
+  await page.keyboard.press('Escape');
+
+  // The switch: the Objects slab takes the place of Terrain and Sculpt, the focus stays on the switch.
+  await tid('rack-page-objects').click();
+  const pageState = await page.evaluate(() => {
+    const shown = (sel) => {
+      const el = document.querySelector(sel);
+      return !!el && getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().height > 0;
+    };
+    return {
+      objects: shown('.slab--objects'),
+      terrain: shown('.slab--terrain'),
+      sculpt: shown('.slab--sculpt'),
+      selected: document.querySelector('[data-testid="rack-page-objects"]')?.getAttribute('aria-selected'),
+      focus: document.activeElement?.dataset?.testid ?? document.activeElement?.tagName,
+      hint: document.querySelector('[data-testid="object-hint"]')?.textContent ?? null,
+      editControls: document.querySelectorAll('[data-testid="object-size"], [data-testid="object-delete"]').length,
+      count: document.querySelector('[data-testid="object-count"]')?.textContent ?? null,
+    };
+  });
+  check(
+    'objects: the Objects switch shows the Objects slab in place of Terrain and Sculpt, with the count, a hint and no edit controls',
+    pageState.objects && !pageState.terrain && !pageState.sculpt && pageState.selected === 'true' && pageState.focus === 'rack-page-objects' && !!pageState.hint && pageState.editControls === 0 && pageState.count === '0/12',
+    pageState,
+  );
+
+  // Add: a sphere where the frame's centre meets the land, selected, lit, drawn; one undo step.
+  const before = await previewFrame(page);
+  const framesAtAdd = await page.evaluate(() => window.__cairn.frames());
+  await tid('object-add-sphere').click();
+  const added = await objects();
+  const sel0 = await selection();
+  const chipLit = await page.evaluate(() => document.querySelector('[data-testid="object-chip-0"]')?.getAttribute('aria-checked'));
+  const shownIn = await objectsShown(page, 30_000, framesAtAdd);
+  const after = await previewFrame(page);
+  const fit = await page.evaluate(() => window.__cairn.frame());
+  const cb = await canvas.boundingBox();
+  const k = after.width / cb.width;
+  const frameBox = { x: Math.round(fit.x * k), y: Math.round(fit.y * k), w: Math.round(fit.w * k), h: Math.round(fit.h * k) };
+  const previewDiff = diffStats(before, after, frameBox);
+  const c0 = (await centres(page))[0];
+  const base0 = c0 && added[0] ? await onScreen(page, [c0[0], c0[1] - added[0].size, c0[2]], K) : null;
+  const centreOff = base0 ? Math.hypot(base0.x - (cb.x + fit.x + fit.w / 2), base0.y - (cb.y + fit.y + fit.h / 2)) : null;
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  const undone = await objects();
+  await page.keyboard.press('Control+y');
+  const redone = await objects();
+  metrics.objectsShownAfterAddMs = shownIn.ms;
+  check(
+    'objects: Add drops a sphere at the frame centre, selected, one undo step',
+    added.length === 1 &&
+      added[0].kind === 'sphere' &&
+      sel0 === 0 &&
+      chipLit === 'true' &&
+      !shownIn.pending &&
+      previewDiff?.differ > 200 &&
+      centreOff !== null &&
+      centreOff < 3 &&
+      undone.length === 0 &&
+      deepEqual(redone, added),
+    { object: added[0], sel0, chipLit, shownIn, previewDiff, centreOffPx: centreOff && Math.round(centreOff * 10) / 10, undone: undone.length },
+  );
+
+  // Its render: the PNG changes where the sphere is, and Escape leaves the render before the selection.
+  await tid('object-chip-0').click();
+  const withSphere = await renderPng(page);
+  const st = await page.evaluate(() => window.__cairn.scene().camera);
+  const inRender = project(cameraBasis(st, K.CAMERA_TARGET_Y), c0, { x: 0, y: 0, w: 1280, h: 720 }, 1);
+  const sphereBox = inRender && { x: Math.round(inRender.x - 50), y: Math.round(inRender.y - 50), w: 100, h: 100 };
+  const pngDiff = plain.png && withSphere.png ? diffStats(plain.png, withSphere.png, sphereBox) : null;
+  const pngDiffAll = plain.png && withSphere.png ? diffStats(plain.png, withSphere.png) : null;
+  check(
+    'objects: a render with the sphere differs from the plain render where the sphere stands, 32 samples',
+    withSphere.status.samples === 32 && pngDiff?.max > 40 && pngDiff.differ > 600 && pngDiffAll.differ < 1280 * 720 * 0.2,
+    { status: withSphere.status, sphereBox, pngDiff, pngDiffAll },
+  );
+  await focusPage(page);
+  await page.keyboard.press('Escape');
+  const esc1 = { phase: (await page.evaluate(() => window.__cairn.status())).phase, selection: await selection() };
+  await page.keyboard.press('Escape');
+  const esc2 = { phase: (await page.evaluate(() => window.__cairn.status())).phase, selection: await selection() };
+  check('objects: Escape leaves a render first, then clears the selection', esc1.phase === 'idle' && esc1.selection === 0 && esc2.selection === null, {
+    esc1,
+    esc2,
+  });
+
+  // The selected object's controls: Size, Lift, a finish and Duplicate, one undo step each.
+  await tid('object-chip-0').click();
+  const s0 = await objects();
+  await sliderKey(page, 'object-size', 'End');
+  const s1 = await objects();
+  await sliderClick(page, 'object-lift', 0.6);
+  const s2 = await objects();
+  await tid('object-material-gold').click();
+  const s3 = await objects();
+  await tid('object-duplicate').click();
+  const s4 = await objects();
+  const selDup = await selection();
+  const undos = [];
+  for (let i = 0; i < 4; i++) {
+    await tid('undo').click();
+    undos.push(await objects());
+  }
+  const redos = [];
+  for (let i = 0; i < 4; i++) {
+    await tid('redo').click();
+    redos.push(await objects());
+  }
+  const copy = s4[1];
+  check(
+    'objects: Size, Lift, a finish and Duplicate edit the selected object, one undo step each',
+    s1[0].size === 0.4 &&
+      Math.abs(s2[0].lift - (-0.1 + 0.6 * 0.6)) < 0.06 &&
+      s3[0].material === 'gold' &&
+      s4.length === 2 &&
+      !!copy &&
+      copy.material === 'gold' &&
+      Math.abs(Math.abs(copy.u - s3[0].u) - 0.03) < 1e-9 &&
+      Math.abs(Math.abs(copy.v - s3[0].v) - 0.03) < 1e-9 &&
+      selDup === 1 &&
+      deepEqual(undos, [s3, s2, s1, s0]) &&
+      deepEqual(redos, [s1, s2, s3, s4]),
+    { s1: s1[0], s2: s2[0], s3: s3[0], s4, selDup, undos: undos.map((o) => o.length) },
+  );
+  for (let i = 0; i < 4; i++) await tid('undo').click();
+  await focusPage(page);
+  await page.keyboard.press('Escape');
+
+  // Clicking the projected centre of the object selects it: the CPU and the shader agree (R2.6).
+  await settle(page);
+  const one = (await objects())[0];
+  const p0 = await onScreen(page, (await centres(page))[0], K);
+  await page.mouse.click(p0.x, p0.y);
+  const picked = await selection();
+  check('objects: clicking the projected centre of an object selects it', deepEqual(await objects(), s0) && picked === 0, { p0, picked });
+
+  // A drag on it moves it on the land, as one undo step; the camera stays put.
+  const camBefore = await stableCamera(page);
+  await page.mouse.move(p0.x, p0.y);
+  await page.mouse.down();
+  await page.mouse.move(p0.x + 90, p0.y + 25, { steps: 12 });
+  await page.mouse.up();
+  const moved = (await objects())[0];
+  const camAfter = await stableCamera(page);
+  const seated = sameCentres(await centres(page), await page.evaluate(seatedCentres));
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  const back = (await objects())[0];
+  const onGrid = (x) => Math.abs(x * 1000 - Math.round(x * 1000)) < 1e-6;
+  check(
+    'objects: dragging an object moves it on the land as one undo step, and the camera stays',
+    (moved.u !== one.u || moved.v !== one.v) && onGrid(moved.u) && onGrid(moved.v) && seated && deepEqual(camAfter, camBefore) && deepEqual(back, one),
+    { one, moved, back, seated },
+  );
+
+  // A click on empty water clears the selection; an orbit drag from there keeps it.
+  const water = { x: cb.x + fit.x + fit.w * 0.12, y: cb.y + fit.y + fit.h * 0.9 };
+  await page.mouse.click(water.x, water.y);
+  const afterClick = await selection();
+  const p1 = await onScreen(page, (await centres(page))[0], K);
+  await page.mouse.click(p1.x, p1.y);
+  const reselected = await selection();
+  const camOrbit0 = await stableCamera(page);
+  await page.mouse.move(water.x, water.y);
+  await page.mouse.down();
+  await page.mouse.move(water.x + 120, water.y - 10, { steps: 8 });
+  await page.mouse.up();
+  const camOrbit1 = await stableCamera(page);
+  const afterOrbit = await selection();
+  check(
+    'objects: a click on empty ground clears the selection, an orbit drag keeps it',
+    afterClick === null && reselected === 0 && afterOrbit === 0 && camOrbit1.yaw !== camOrbit0.yaw && deepEqual((await objects())[0], one),
+    { afterClick, reselected, afterOrbit, yaw: [camOrbit0.yaw, camOrbit1.yaw] },
+  );
+  await tid('reset-view').click();
+  await stableCamera(page);
+
+  // Delete removes the selected object (Backspace does too, on a Mac), and Ctrl+Z brings it back.
+  const kept = await objects();
+  await page.keyboard.press('Delete');
+  const afterDelete = { objects: (await objects()).length, selection: await selection() };
+  await page.keyboard.press('Control+z');
+  const restored = await objects();
+  check('objects: Delete removes the selected object and Ctrl+Z restores it', afterDelete.objects === 0 && afterDelete.selection === null && deepEqual(restored, kept), {
+    afterDelete,
+    restored: restored.length,
+  });
+
+  // A tool key brings the Land page back with that tool.
+  await tid('object-chip-0').click();
+  await focusPage(page);
+  await page.keyboard.press('2');
+  const toolState = await page.evaluate(() => ({
+    land: document.querySelector('[data-testid="rack-page-land"]')?.getAttribute('aria-selected'),
+    raise: document.querySelector('[data-testid="tool-raise"]')?.getAttribute('aria-pressed'),
+    objectsHidden: getComputedStyle(document.querySelector('.slab--objects')).visibility === 'hidden',
+    selection: window.__cairn.selection(),
+  }));
+  check('objects: a tool key switches back to the Land page', toolState.land === 'true' && toolState.raise === 'true' && toolState.objectsHidden && toolState.selection === null, toolState);
+
+  // On the Land page, with the Orbit tool, a drag that starts on an object orbits.
+  await page.keyboard.press('1');
+  await settle(page);
+  const p2 = await onScreen(page, (await centres(page))[0], K);
+  const camLand0 = await stableCamera(page);
+  await page.mouse.move(p2.x, p2.y);
+  await page.mouse.down();
+  await page.mouse.move(p2.x - 100, p2.y + 6, { steps: 8 });
+  await page.mouse.up();
+  const camLand1 = await stableCamera(page);
+  check(
+    'objects: on the Land page a drag that starts on an object orbits',
+    camLand1.yaw !== camLand0.yaw && deepEqual(await objects(), kept) && (await selection()) === null,
+    { yaw: [camLand0.yaw, camLand1.yaw] },
+  );
+  await tid('reset-view').click();
+  await stableCamera(page);
+
+  // Sculpting under the object lifts it while the stroke is drawn, and the preview shows it.
+  await page.keyboard.press('2');
+  await settle(page);
+  const cBefore = (await centres(page))[0];
+  const baseAt = await onScreen(page, [cBefore[0], cBefore[1] - kept[0].size, cBefore[2]], K);
+  const boxAt = await onScreen(page, cBefore, K);
+  const kk = before.width / cb.width;
+  const objBox = { x: Math.round((boxAt.x - cb.x - 40) * kk), y: Math.round((boxAt.y - cb.y - 40) * kk), w: Math.round(80 * kk), h: Math.round(80 * kk) };
+  const pre = await previewFrame(page);
+  await page.mouse.move(baseAt.x, baseAt.y);
+  await page.mouse.down();
+  for (let i = 0; i < 24; i++) await page.mouse.move(baseAt.x + Math.cos(i / 2) * 14, baseAt.y + Math.sin(i / 2) * 6);
+  await page.waitForTimeout(120);
+  const cMid = (await centres(page))[0];
+  await page.mouse.up();
+  const cAfter = (await centres(page))[0];
+  const post = await previewFrame(page);
+  const sculptDiff = diffStats(pre, post, objBox);
+  check(
+    'objects: sculpting under an object lifts it during the stroke, and the preview changes there',
+    cMid[1] > cBefore[1] + 0.001 && cAfter[1] >= cMid[1] && sculptDiff?.differ > 100 && sameCentres(await centres(page), await page.evaluate(seatedCentres)),
+    { y: [cBefore[1], cMid[1], cAfter[1]], sculptDiff },
+  );
+  await page.keyboard.press('1');
+
+  // The link carries the objects: copy it and reopen it.
+  await tid('rack-page-objects').click();
+  await tid('object-add-cairn').click();
+  await tid('object-material-checker').click();
+  const sceneAtCopy = await page.evaluate(() => window.__cairn.scene());
+  await tid('copy-link').click();
+  await page.waitForTimeout(200);
+  let link = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+  if (!link.includes('#scene=')) link = await page.evaluate(() => location.href);
+  const reopen = await ctx.newPage();
+  watchConsole(reopen, 'objects-link');
+  await reopen.goto(link, { waitUntil: 'load' });
+  await waitReady(reopen);
+  const reopened = await reopen.evaluate(() => window.__cairn.scene());
+  const reopenShown = await objectsShown(reopen);
+  check('objects: copy link reopens the same objects', deepEqual(reopened, sceneAtCopy) && reopened.objects.length === 2 && !reopenShown.pending, {
+    objects: reopened.objects,
+    linkLength: link.length,
+  });
+  await reopen.close();
+  if (SHOTS) await page.screenshot({ path: resolve(root, 'shots', 'e2e-objects.png') });
+  await ctx.close();
+  return plain.png;
+}
+
+/**
+ * 25. The worst case through the real app (task 7.1): twelve of the largest objects from a link
+ * keep the orbit at 30 fps and render 1280 x 720 with all 32 samples in under 20 s, and on a
+ * second load of an objects link the objects show within 3 s of the first frame.
+ */
+async function objectLinkChecks(browser, base, links, plainPng) {
+  const { ctx, page, ok } = await openApp(browser, links.worst, 'objects-worst', { viewport: { width: 1440, height: 900 } });
+  if (!check('objects: the worst-case link becomes ready', ok)) return ctx.close();
+  const first = await objectsShown(page, 45_000);
+  const n = (await page.evaluate(() => window.__cairn.scene().objects)).length;
+  const cb = await page.locator('canvas').first().boundingBox();
+  await settle(page);
+  const fps = await streamOrbitFps(page, cb.x + cb.width / 2, cb.y + cb.height / 2);
+  metrics.objectsWorstOrbitFps = Math.round(fps * 10) / 10;
+  metrics.objectsWorstPreviewGpuMs = Math.round((await page.evaluate(() => window.__cairn.previewMs())) * 100) / 100;
+  check(`objects: the worst-case link keeps orbiting at >= ${PREVIEW_FPS_BUDGET} fps`, n === 12 && !first.pending && fps >= PREVIEW_FPS_BUDGET, {
+    objects: n,
+    fps: metrics.objectsWorstOrbitFps,
+    gpuMs: metrics.objectsWorstPreviewGpuMs,
+  });
+  await page.getByTestId('reset-view').click();
+  await stableCamera(page);
+  await settle(page);
+  const worst = await renderPng(page);
+  const diff = plainPng && worst.png ? diffStats(plainPng, worst.png) : null;
+  metrics.objectsWorstRender = { wallMs: worst.wallMs, ...worst.status };
+  check(
+    `objects: the worst-case link renders 1280 x 720 with all 32 samples in under ${RENDER_BUDGET_MS / 1000} s`,
+    worst.status.phase === 'result' &&
+      worst.status.width === 1280 &&
+      worst.status.samples === 32 &&
+      worst.status.elapsedMs < RENDER_BUDGET_MS &&
+      worst.wallMs < RENDER_BUDGET_MS &&
+      diff?.differ > 1280 * 720 * 0.25,
+    { ...metrics.objectsWorstRender, diffWithoutObjects: diff },
+  );
+  if (SHOTS) await page.screenshot({ path: resolve(root, 'shots', 'e2e-objects-worst.png') });
+  // A second load of an objects link: the objects programs come from the browser's shader cache.
+  const again = await ctx.newPage();
+  watchConsole(again, 'objects-second-load');
+  await again.goto(links.demo, { waitUntil: 'load' });
+  await waitReady(again);
+  const second = await objectsShown(again);
+  metrics.objectsShownMs = { firstLoad: first.ms, secondLoad: second.ms };
+  check('objects: on a second load of an objects link the objects show within 3 s of the first frame', !second.pending && second.ms <= 3000, metrics.objectsShownMs);
+  await ctx.close();
+}
+
+/**
+ * In the page: whether each control can be reached by scrolling the page (the stacked editor):
+ * scrolled into view, it is on top where a click lands.
+ */
+function reachControls(ids) {
+  return Object.fromEntries(
+    ids.map((testId) => {
+      const el = document.querySelector(`[data-testid="${testId}"]`);
+      if (!el) return [testId, 'missing'];
+      el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      if (top && (top === el || el.contains(top))) return [testId, 'ok'];
+      return [testId, `covered by ${top ? String(top.className?.baseVal ?? top.className ?? top.tagName).slice(0, 40) : 'nothing'}`];
+    }),
+  );
+}
+
+/**
+ * 26. The Objects page fits (R6.2, R6.3): twelve objects from a link and one selected, every
+ * Objects control, Material and Water on screen with no rack scrolling at four laptop sizes,
+ * the Objects slab no taller than the Land page's Terrain and Sculpt, every slab title on one
+ * line; and in the stacked editor every Objects control reached by scrolling, nothing sideways.
+ */
+async function objectLayoutChecks(browser, links) {
+  const ids = [...objectControlIds(4), 'water-level', 'water-toggle', 'material-sandstone'];
+  for (const [width, height] of [
+    [1280, 630],
+    [1093, 551],
+    [1366, 768],
+    [1440, 900],
+  ]) {
+    const { ctx, page, ok } = await openApp(browser, links.worst, `objects-${width}x${height}`, { viewport: { width, height } });
+    if (ok) {
+      await page.getByTestId('rack-page-objects').click();
+      await page.getByTestId('object-chip-4').click();
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(150);
+      const lay = await page.evaluate(probeLayout, ids);
+      const heads = await page.evaluate(probeHeads);
+      const fits = await page.evaluate(() => {
+        const box = (sel) => document.querySelector(sel).getBoundingClientRect();
+        const t = box('.slab--terrain');
+        const s = box('.slab--sculpt');
+        const o = box('.slab--objects');
+        return {
+          objects: Math.round(o.height * 10) / 10,
+          land: Math.round((s.bottom - t.top) * 10) / 10,
+          full: document.querySelector('.obj-adds__full')?.textContent ?? null,
+          addDisabled: document.querySelector('[data-testid="object-add-sphere"]')?.disabled ?? null,
+        };
+      });
+      const bad = [
+        ...(lay.viewer ? ['phone viewer'] : []),
+        ...Object.entries(lay.controls)
+          .filter(([, v]) => v !== 'ok')
+          .map(([key, v]) => `${key}: ${v}`),
+        ...lay.racks.filter((r) => r.scrollTop !== 0 || r.over > 0).map((r) => `rack overflow ${JSON.stringify(r)}`),
+        ...heads.filter((h) => h.lines !== 1 || h.spill > 0).map((h) => `${h.title}: ${h.lines} lines, ${h.spill} px out of its head`),
+        ...(fits.objects > fits.land + 0.5 ? [`Objects slab ${fits.objects} px against Land ${fits.land} px`] : []),
+        ...(fits.full !== '12 of 12 objects placed' || fits.addDisabled !== true ? [`at the cap: ${JSON.stringify(fits)}`] : []),
+      ];
+      check(
+        `objects: the Objects page fits at ${width} x ${height} with 12 objects and one selected, Material and Water on screen, no rack scrolling`,
+        bad.length === 0,
+        bad.length ? { bad } : { ...fits, racks: lay.racks },
+      );
+      if (SHOTS && width === 1280) await page.screenshot({ path: resolve(root, 'shots', `e2e-objects-${width}x${height}.png`) });
+    } else check(`objects: ${width} x ${height} page becomes ready`, false);
+    await ctx.close();
+  }
+  for (const [width, height] of [
+    [700, 900],
+    [1280, 500],
+  ]) {
+    const { ctx, page, ok } = await openApp(browser, links.worst, `objects-stacked-${width}x${height}`, { viewport: { width, height } });
+    if (ok) {
+      await page.getByTestId('rack-page-objects').click();
+      await page.getByTestId('object-chip-4').click();
+      const reach = await page.evaluate(reachControls, objectControlIds(4));
+      const lay = await page.evaluate(() => {
+        const studio = document.querySelector('.studio');
+        return {
+          viewer: !!document.querySelector('.studio--narrow'),
+          scrollWidth: Math.max(document.documentElement.scrollWidth, studio.scrollWidth),
+        };
+      });
+      const bad = Object.entries(reach).filter(([, v]) => v !== 'ok');
+      check(
+        `objects: the stacked editor at ${width} x ${height} reaches every Objects control, with no sideways scroll`,
+        !lay.viewer && lay.scrollWidth <= width && bad.length === 0,
+        { ...lay, bad },
+      );
+    } else check(`objects: ${width} x ${height} stacked page becomes ready`, false);
+    await ctx.close();
+  }
+}
+
+/** 27. The phone viewer opens a link with objects: the same scene, drawn with its objects, no Objects page, and a tap selects nothing. */
+async function objectPhoneCheck(browser, links) {
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const page = await phone.newPage();
+  watchConsole(page, 'objects-phone');
+  await page.goto(links.demo, { waitUntil: 'load' });
+  const ok = await waitReady(page);
+  if (!check('objects: the phone viewer opens a link with objects', ok)) return phone.close();
+  const shownIn = await objectsShown(page);
+  await settle(page, 600);
+  const K = await appConstants(page);
+  const s = await page.evaluate(() => window.__cairn.scene());
+  const layout = await page.evaluate(() => ({
+    viewer: !!document.querySelector('.studio--narrow'),
+    objectControls: document.querySelectorAll('[data-testid^="object-"], [data-testid^="rack-page-"]').length,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  const withObjects = decodePng(await page.locator('canvas').first().screenshot());
+  // The same link without its objects, for the pixels the objects change.
+  const plainPage = await phone.newPage();
+  watchConsole(plainPage, 'objects-phone-plain');
+  const plainLink = await page.evaluate(async () => {
+    const { sceneToUrl } = await import('/src/scene/serialize.ts');
+    return sceneToUrl({ ...window.__cairn.scene(), objects: [] });
+  });
+  await plainPage.goto(plainLink, { waitUntil: 'load' });
+  await waitReady(plainPage);
+  await settle(plainPage, 600);
+  const without = decodePng(await plainPage.locator('canvas').first().screenshot());
+  const drawn = diffStats(without, withObjects);
+  // A tap on the chrome sphere: the viewer orbits at most, it never selects or moves an object.
+  const tapAt = await onScreen(page, (await centres(page))[0], K);
+  if (tapAt) await page.touchscreen.tap(tapAt.x, tapAt.y);
+  await page.waitForTimeout(200);
+  const afterTap = { selection: await page.evaluate(() => window.__cairn.selection()), objects: (await page.evaluate(() => window.__cairn.scene())).objects };
+  check(
+    'objects: the phone viewer draws the objects of a link, shows no Objects controls, and a tap does not select',
+    deepEqual(s, links.demoScene) &&
+      !shownIn.pending &&
+      layout.viewer &&
+      layout.objectControls === 0 &&
+      layout.scrollWidth <= 390 &&
+      drawn?.differ > 500 &&
+      afterTap.selection === null &&
+      deepEqual(afterTap.objects, s.objects),
+    { ...layout, shownIn, drawn, tapAt, selection: afterTap.selection },
+  );
+  await phone.close();
+}
+
+/** In the page (CSS px): where a world point lands in the viewport, through the preview's lens. */
+async function projectedCentres(page, K) {
+  const cs = await centres(page);
+  const out = [];
+  for (const c of cs) out.push(await onScreen(page, c, K));
+  return out;
+}
+
+/**
+ * 28. The verification round's fixes (objects spec, Nov 29): a drag or a slider held still for
+ * over a second is still one undo step; Delete or Escape during a drag ends it (the other
+ * objects stay, one undo step); the keyboard focus stays in the Objects slab after Delete and
+ * Escape; picking agrees with the silhouettes the GPU draws (sphere, ring, cairn); an objects
+ * program that cannot be built stops the preview from redrawing and the render falls back; a
+ * render that waits for its program shows the frozen preview with the clock running, and the
+ * preview says the objects are being prepared.
+ */
+async function objectRoundChecks(browser, links) {
+  const { ctx, page, ok } = await openApp(browser, links.row, 'objects-round', { viewport: { width: 1440, height: 900 } });
+  if (!check('objects round: a link with three objects becomes ready', ok)) return ctx.close();
+  const K = await appConstants(page);
+  const tid = (id) => page.getByTestId(id);
+  const objects = () => page.evaluate(() => window.__cairn.scene().objects);
+  const selection = () => page.evaluate(() => window.__cairn.selection());
+  await objectsShown(page);
+  await tid('rack-page-objects').click();
+  await page.waitForTimeout(100);
+  await settle(page);
+
+  // A drag that pauses 1.2 s with the button held is one undo step (R8.2), and so is a Size
+  // slider held still as long (R7.6).
+  const start = await objects();
+  let p = (await projectedCentres(page, K))[0];
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x - 10, p.y + 1, { steps: 4 });
+  await page.waitForTimeout(1200);
+  await page.mouse.move(p.x - 20, p.y + 2, { steps: 4 });
+  await page.mouse.up();
+  const dragged = await objects();
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  const dragUndone = await objects();
+  await tid('object-chip-0').click();
+  const size = await tid('object-size').boundingBox();
+  const sizeAt = (f) => ({ x: size.x + 8 + (size.width - 16) * f, y: size.y + size.height / 2 });
+  const s0 = await objects();
+  await page.mouse.move(sizeAt(0.2).x, sizeAt(0.2).y);
+  await page.mouse.down();
+  await page.mouse.move(sizeAt(0.35).x, sizeAt(0.35).y, { steps: 4 });
+  await page.waitForTimeout(1200);
+  await page.mouse.move(sizeAt(0.6).x, sizeAt(0.6).y, { steps: 4 });
+  await page.mouse.up();
+  const sized = await objects();
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  const sizeUndone = await objects();
+  check(
+    'objects round: a drag or a Size slider held still for over a second is still one undo step',
+    (dragged[0].u !== start[0].u || dragged[0].v !== start[0].v) && deepEqual(dragUndone, start) && sized[0].size !== s0[0].size && deepEqual(sizeUndone, s0),
+    { start: start[0], dragged: dragged[0], dragUndone: dragUndone[0], size: [s0[0].size, sized[0].size, sizeUndone[0].size] },
+  );
+  await page.keyboard.press('Escape');
+
+  // Delete during a drag ends it: the next object (now at the dragged index) never moves.
+  // Escape during a drag ends it too, and the moves so far are one undo step.
+  await settle(page);
+  p = (await projectedCentres(page, K))[0];
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x + 6, p.y + 2, { steps: 3 });
+  const selDuring = await selection();
+  await page.keyboard.press('Delete');
+  const afterDelete = await objects();
+  await page.mouse.move(p.x + 16, p.y + 5, { steps: 3 });
+  await page.mouse.up();
+  const afterDrag = await objects();
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('Control+z');
+  const restored = await objects();
+  await settle(page);
+  p = (await projectedCentres(page, K))[0];
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x + 6, p.y + 2, { steps: 3 });
+  await page.keyboard.press('Escape');
+  const selAfterEscape = await selection();
+  await page.mouse.move(p.x + 16, p.y + 5, { steps: 3 });
+  await page.mouse.up();
+  const escaped = await objects();
+  await focusPage(page);
+  await page.keyboard.press('Control+z');
+  const escapeUndone = await objects();
+  check(
+    'objects round: Delete or Escape during a drag ends it: the other objects stay put, and one undo step undoes the drag',
+    selDuring === 0 &&
+      afterDelete.length === 2 &&
+      deepEqual(afterDrag, afterDelete) &&
+      deepEqual(restored, start) &&
+      selAfterEscape === null &&
+      deepEqual(escaped.slice(1), start.slice(1)) &&
+      deepEqual(escapeUndone, start),
+    { afterDelete: afterDelete.map((o) => [o.kind, o.u, o.v]), afterDrag: afterDrag.map((o) => [o.kind, o.u, o.v]), escaped: escaped[0], escapeUndone: escapeUndone[0] },
+  );
+
+  // The keyboard focus stays in the Objects slab: Delete with the keyboard on the Delete button,
+  // Escape with it on Duplicate, Delete pressed on the Size slider.
+  const focusInSlab = () =>
+    page.evaluate(() => {
+      const a = document.activeElement;
+      return { inside: !!a && !!a.closest('.slab--objects'), at: a?.dataset?.testid ?? a?.tagName };
+    });
+  await tid('object-chip-1').click();
+  await tid('object-delete').focus();
+  await page.keyboard.press('Enter');
+  const f1 = { ...(await focusInSlab()), n: (await objects()).length };
+  await tid('object-chip-0').click();
+  await tid('object-duplicate').focus();
+  await page.keyboard.press('Escape');
+  const f2 = { ...(await focusInSlab()), selection: await selection() };
+  await tid('object-chip-0').click();
+  await tid('object-size').focus();
+  await page.keyboard.press('Delete');
+  const f3 = { ...(await focusInSlab()), n: (await objects()).length };
+  check(
+    'objects round: after Delete (button or key) and Escape the keyboard focus stays in the Objects slab',
+    f1.inside && f1.n === 2 && f2.inside && f2.selection === null && f3.inside && f3.n === 1,
+    { f1, f2, f3 },
+  );
+  await ctx.close();
+
+  // Picking agrees with what the GPU draws: each object's silhouette is the set of pixels that
+  // change when its finish goes from matte clay to checker (same shadows, no water to mirror it).
+  const pick = await openApp(browser, links.pickMatte, 'objects-pick', { viewport: { width: 1440, height: 900 } });
+  if (check('objects round: the pick scene becomes ready', pick.ok)) {
+    const pg = pick.page;
+    await objectsShown(pg);
+    await pg.getByTestId('rack-page-objects').click();
+    const cb = await pg.locator('canvas').first().boundingBox();
+    const matte = await previewFrame(pg);
+    const framesBefore = await pg.evaluate(() => window.__cairn.frames());
+    await pg.evaluate((h) => {
+      location.hash = h;
+    }, links.pickCheckerHash);
+    await pg.waitForFunction(() => window.__cairn.scene().objects[0]?.material === 'checker', null, { timeout: 5000 });
+    await objectsShown(pg, 10_000, framesBefore);
+    const checker = await previewFrame(pg);
+    const k = matte.width / cb.width;
+    const proj = await projectedCentres(pg, K);
+    const names = ['sphere', 'ring', 'cairn'];
+    const results = [];
+    for (let i = 0; i < 3; i++) {
+      const c = proj[i];
+      const cx = (c.x - cb.x) * k;
+      const cy = (c.y - cb.y) * k;
+      const half = 70 * k;
+      const pts = [];
+      const ch = matte.channels;
+      for (let y = Math.max(0, Math.round(cy - half)); y < Math.min(matte.height, Math.round(cy + half)); y++) {
+        for (let x = Math.max(0, Math.round(cx - half)); x < Math.min(matte.width, Math.round(cx + half)); x++) {
+          const j = (y * matte.width + x) * ch;
+          const d = Math.max(Math.abs(matte.pixels[j] - checker.pixels[j]), Math.abs(matte.pixels[j + 1] - checker.pixels[j + 1]), Math.abs(matte.pixels[j + 2] - checker.pixels[j + 2]));
+          if (d > 24) pts.push([x, y]);
+        }
+      }
+      const inMask = (x, y, r) => pts.some(([px, py]) => Math.hypot(px - x, py - y) <= r);
+      const mx = pts.reduce((a, q) => a + q[0], 0) / Math.max(1, pts.length);
+      const my = pts.reduce((a, q) => a + q[1], 0) / Math.max(1, pts.length);
+      let best = pts[0];
+      for (const q of pts) if (Math.hypot(q[0] - mx, q[1] - my) < Math.hypot(best[0] - mx, best[1] - my)) best = q;
+      // A point at least 10 CSS px from every silhouette pixel, left of it on the centroid's row.
+      let ox = Math.min(...pts.filter((q) => Math.abs(q[1] - my) <= 2).map((q) => q[0]), mx) - 10 * k;
+      while (ox > 0 && inMask(ox, my, 10 * k)) ox -= 2 * k;
+      const centreInside = inMask(cx, cy, 1.5 * k);
+      const xs = pts.map((q) => q[0]);
+      const ys = pts.map((q) => q[1]);
+      const centreInBox = cx >= Math.min(...xs) && cx <= Math.max(...xs) && cy >= Math.min(...ys) && cy <= Math.max(...ys);
+      await pg.keyboard.press('Escape');
+      await pg.mouse.click(cb.x + best[0] / k, cb.y + best[1] / k);
+      const picked = await pg.evaluate(() => window.__cairn.selection());
+      await pg.mouse.click(cb.x + ox / k, cb.y + my / k);
+      const cleared = await pg.evaluate(() => window.__cairn.selection());
+      results.push({ kind: names[i], pixels: pts.length, centreInside, centreInBox, picked, cleared });
+    }
+    check(
+      'objects round: picking agrees with the drawn silhouettes of a sphere, a ring and a cairn (inside selects, 10 px outside clears)',
+      results.every((r) => r.pixels > 150 && r.centreInBox && r.picked === names.indexOf(r.kind) && r.cleared === null) &&
+        results[0].centreInside &&
+        results[2].centreInside,
+      results,
+    );
+  }
+  await pick.ctx.close();
+
+  // An objects program that cannot be built (simulated with an #error): the preview draws the
+  // scene without them once, then rests (no endless redraw), and Render falls back to the plain
+  // program with all its samples. The two shader errors are expected here, and only they.
+  const failCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await failCtx.addInitScript(() => {
+    const orig = WebGL2RenderingContext.prototype.shaderSource;
+    WebGL2RenderingContext.prototype.shaderSource = function (sh, src) {
+      return orig.call(this, sh, src.includes('#define OBJECTS 1') ? src.replace('#define OBJECTS 1', '#define OBJECTS 1\n#error simulated objects compile failure') : src);
+    };
+  });
+  const failPage = await failCtx.newPage();
+  const failErrors = [];
+  failPage.on('console', (m) => m.type() === 'error' && failErrors.push(m.text()));
+  failPage.on('pageerror', (e) => failErrors.push(String(e.message || e)));
+  await failPage.goto(links.demo, { waitUntil: 'load' });
+  if (check('objects round: a link with objects opens when the objects program cannot be built', await waitReady(failPage))) {
+    await failPage.mouse.move(5, 5);
+    await failPage.waitForFunction(() => !window.__cairn.objectsPending(), null, { timeout: 45_000, polling: 100 }).catch(() => {});
+    await failPage.waitForTimeout(500);
+    const a = await failPage.evaluate(() => ({ f: window.__cairn.frames(), pending: window.__cairn.objectsPending() }));
+    await failPage.waitForTimeout(2000);
+    const b = await failPage.evaluate(() => window.__cairn.frames());
+    const fell = await renderPng(failPage);
+    const expected = failErrors.length > 0 && failErrors.every((e) => e.includes('simulated objects compile failure') || e.includes('shader failed'));
+    check(
+      'objects round: when the objects program cannot be built the preview stops redrawing, and Render falls back with all 32 samples',
+      !a.pending && b - a.f <= 1 && fell.status.phase === 'result' && fell.status.samples === 32 && expected,
+      { pending: a.pending, idleFrames: b - a.f, render: fell.status, errors: failErrors.map((e) => e.slice(0, 80)) },
+    );
+  }
+  await failCtx.close();
+
+  // Programs still compiling (held back here; on a first visit the objects programs take several
+  // seconds): the preview says the objects are being prepared, and Render shows the frozen preview
+  // in its frame with the clock running, then renders all 32 samples once the program is ready.
+  const holdCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await holdCtx.addInitScript(() => {
+    const COMPLETION_STATUS_KHR = 0x91b1;
+    const orig = WebGL2RenderingContext.prototype.getProgramParameter;
+    WebGL2RenderingContext.prototype.getProgramParameter = function (prog, pname) {
+      if (pname === COMPLETION_STATUS_KHR && !window.__releaseCompiles) return false;
+      return orig.call(this, prog, pname);
+    };
+  });
+  const hold = await holdCtx.newPage();
+  watchConsole(hold, 'objects-hold');
+  await hold.goto(links.row.replace(/#.*$/, ''), { waitUntil: 'load' });
+  if (check('objects round: a studio whose programs are still compiling becomes ready', await waitReady(hold))) {
+    await hold.mouse.move(5, 5);
+    await hold.getByTestId('rack-page-objects').click();
+    await hold.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+    const framesAtAdd = await hold.evaluate(() => window.__cairn.frames());
+    await hold.getByTestId('object-add-sphere').click();
+    await hold.waitForFunction((f) => window.__cairn.frames() > f, framesAtAdd, { timeout: 5000 }).catch(() => {});
+    await hold.waitForTimeout(150);
+    const badge = await hold.evaluate(() => ({
+      text: document.querySelector('[data-testid="preview-badge"]')?.textContent ?? null,
+      pending: window.__cairn.objectsPending(),
+    }));
+    await hold.keyboard.press('r');
+    await hold.waitForTimeout(1200);
+    const t1 = await hold.evaluate(() => window.__cairn.status());
+    const chip1 = await hold.getByTestId('render-status').textContent().catch(() => null);
+    const fit = await hold.evaluate(() => window.__cairn.frame());
+    const canvasPng = decodePng(await hold.locator('canvas').first().screenshot());
+    const kk = canvasPng.width / (await hold.locator('canvas').first().boundingBox()).width;
+    const frameStats = imageStats(canvasPng, { x: Math.round(fit.x * kk), y: Math.round(fit.y * kk), w: Math.round(fit.w * kk), h: Math.round(fit.h * kk) });
+    await hold.waitForTimeout(800);
+    const t2 = await hold.evaluate(() => window.__cairn.status());
+    await hold.evaluate(() => {
+      window.__releaseCompiles = true;
+    });
+    await hold.waitForFunction(() => window.__cairn.status().phase !== 'rendering', null, { timeout: 60_000, polling: 50 });
+    const done = await hold.evaluate(() => window.__cairn.status());
+    await hold.keyboard.press('Escape');
+    const shown = await objectsShown(hold, 30_000);
+    const badgeAfter = await hold.evaluate(() => document.querySelector('[data-testid="preview-badge"]')?.textContent ?? null);
+    check(
+      'objects round: while the objects compile the preview says so; Render shows the frozen preview with the clock running, then all 32 samples',
+      badge.pending &&
+        /preparing objects/i.test(badge.text ?? '') &&
+        t1.phase === 'rendering' &&
+        t1.stage === 'preparing' &&
+        t2.stage === 'preparing' &&
+        t2.elapsedMs > t1.elapsedMs + 400 &&
+        /preparing objects/i.test(chip1 ?? '') &&
+        frameStats.mean > 60 &&
+        done.phase === 'result' &&
+        done.samples === 32 &&
+        !shown.pending &&
+        /live preview/i.test(badgeAfter ?? ''),
+      { badge, t1: { stage: t1.stage, elapsedMs: Math.round(t1.elapsedMs) }, t2: { stage: t2.stage, elapsedMs: Math.round(t2.elapsedMs) }, chip1, frameStats, done, badgeAfter },
+    );
+  }
+  await holdCtx.close();
+}
+
 /** Runs one group of checks; an exception fails that group without skipping the others. */
 async function section(name, fn) {
   try {
@@ -1457,6 +2362,14 @@ async function main() {
     await section('layout checks', () => layoutChecks(browser, base));
     await section('atmosphere checks', () => atmosphereChecks(browser, base));
     await section('rack page checks', () => rackPageChecks(browser, base));
+    const links = await section('object links', () => objectLinks(server, base));
+    const plainPng = await section('object checks', () => objectChecks(browser, base));
+    if (links) {
+      await section('object link checks', () => objectLinkChecks(browser, base, links, plainPng));
+      await section('object layout checks', () => objectLayoutChecks(browser, links));
+      await section('object phone check', () => objectPhoneCheck(browser, links));
+      await section('object round checks', () => objectRoundChecks(browser, links));
+    }
   } catch (e) {
     fatal = String(e.stack || e.message || e);
   } finally {

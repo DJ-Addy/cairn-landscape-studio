@@ -1,6 +1,6 @@
 ---
 inclusion: fileMatch
-fileMatchPattern: ["src/render/**", "src/materials/blend.ts"]
+fileMatchPattern: ["src/render/**", "src/materials/blend.ts", "src/objects/sdf.ts"]
 ---
 
 # Shader conventions (GLSL ES 3.00, WebGL2)
@@ -17,6 +17,12 @@ times inside the budget on an integrated GPU.
 - Never fork the shader into a preview copy and a final copy, and never add a branch that
   changes shading for one mode only. If the preview looks different from the final frame,
   that is a bug in the step budget, not a reason for a second shader.
+- One exception, and it is not a mode: `#define OBJECTS 0` or `1` (objects spec). Each mode has a
+  plain program (`OBJECTS 0`, every scene without objects) and an objects program (`OBJECTS 1`)
+  compiled from the same source, and a scene's preview and its final render always use the same
+  value. Every object line of the GLSL sits inside `#if OBJECTS`, so the plain program is
+  byte-for-byte the shader without objects (`render.test.ts` checks that the two sources differ
+  only in that define, and the default scene must stay pixel-identical to a reference).
 - Allowed differences, all from `PREVIEW_QUALITY` / `FINAL_QUALITY` in `src/render/shaders.ts`
   and the uniforms: fewer march, refinement, shadow, reflection and AO steps, fewer cloud and
   bump octaves (the bump slope is normalised so both tilt alike) and a single centred sample in
@@ -86,6 +92,29 @@ If one of these formulas changes in `math.ts`, it changes in the shader in the s
 - The procedural detail a material adds (strata, speckle, snow) may change colour and normal,
   never the blend weights.
 
+## The TypeScript mirror rule for object SDFs
+
+- `src/objects/sdf.ts` is a line-for-line CPU mirror of the object distance functions in
+  `src/render/shaders/objects.glsl` (`sdfSphere` ... `sdfCairn`, the yaw turn, `OBJ_HIT`, the
+  bound margin): same constants, same formulas, same order of operations. Clicking an object
+  in the viewport and dragging it go through the CPU copy, so where the CPU thinks an object is
+  must be where the shader draws it (e2e: a click on an object's projected centre selects it).
+- Change both in the same change, then run `npx vitest run src/objects` (the bound property and
+  the surface points in `sdf.test.ts`). The property-tests hook runs it when a file in
+  `src/objects/` is saved; this file's `fileMatchPattern` loads these rules for `sdf.ts`.
+- Base heights are read on the CPU (`seatObjects` in `src/render/objectUniforms.ts`, with
+  `terrainHeightAt`, the mirror of `terrainH` including the edge fade), never per pixel.
+
+## Compile time and the object call sites
+
+The D3D compiler behind ANGLE inlines every call, and each inlined copy of the six-kind distance
+function costs seconds of compile time. So in the objects program `sdfObject` is evaluated in
+exactly one place, `objectQuery`, called once from a short query loop in `renderScene` (every
+object ray of a pixel takes a turn of it); `objectSurface` and `objectEnv` have one call site
+each, inside `shadeSurface`. Never add a second call site of any of them: add a turn to the query
+loop instead (`OBJECT_QUERIES`), and keep only cheap work between its turns. Record `#compile`
+for all four programs after any change to `objects.glsl` or `shade.glsl`.
+
 ## Step budgets
 
 Frame time is the real budget; step counts are how we hit it.
@@ -111,11 +140,13 @@ Frame time is the real budget; step counts are how we hit it.
 
 - `applyAtmosphere(col, ro, rd, t, haze)` in `sky.glsl` is the only place aerial haze and ground fog
   are applied. `renderScene` calls it exactly twice: once for the eye ray, whatever it met
-  (terrain, the water surface, or the sky over `SKY_T` with the haze weight 0, because
-  `skyColor` carries its own haze), and once for the water reflection. A new kind of surface
-  (objects) is shaded in the existing slots and leaves through the same eye-ray call, so it gets
-  fog and haze without a new call site. Never apply fog inside `shadeGround`: it also shades
-  the lake bed and the reflected terrain, which would then be fogged twice.
+  (terrain, the water surface, an object, or the sky over `SKY_T` with the haze weight 0, because
+  `skyColor` carries its own haze), and once for the secondary ray (the water reflection, or a
+  chrome, gold or glass object's traced ray). Objects are shaded in the existing slots and leave
+  through the same eye-ray call, so they get fog and haze without a new call site. Never apply fog
+  inside `shadeSurface` (it was `shadeGround` before the objects spec): it also shades the lake bed,
+  the reflected terrain and the objects seen in a reflection or through glass, which would then
+  be fogged twice.
 - At fog density 0 the optical depth is exactly 0, so the default atmosphere renders bit for bit
   as it did before the fog existed. Keep it that way: any change to the fog must leave
   `uGroundFog.x == 0` a no-op.
@@ -149,6 +180,8 @@ Frame time is the real budget; step counts are how we hit it.
 - The smoke test fails on any console error. After a shader change, run
   `npm run smoke -- --page render-test.html --out shots/<name>.png` and open the PNG:
   compiling is not the same as looking right. The shader-smoke hook does this when the agent
-  saves a file under `src/render/shaders/`.
+  saves a file under `src/render/shaders/`. It compiles only the plain program, so after a change
+  to object code also smoke a page with objects (`--page "render-test.html#objs=demo"`), which
+  reports ready only once the objects program has drawn.
 - Look development happens on `/render-test.html` (`#final` for a small final render), not in
   the app.
