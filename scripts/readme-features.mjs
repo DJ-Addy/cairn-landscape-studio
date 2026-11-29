@@ -106,21 +106,43 @@ function renderSection(specs) {
     out.push('_No specs yet._', '');
     return out;
   }
-  for (const name of specs) {
+  // A spec with no ticked task is a plan, not a feature: list it separately so the README never
+  // advertises something that has not been built.
+  const built = specs.filter((name) => tasksDone(name) > 0);
+  const planned = specs.filter((name) => tasksDone(name) === 0);
+  for (const name of built) {
     const dir = join(specsDir, name);
-    const spec = parseRequirements(readFileSync(join(dir, 'requirements.md'), 'utf8'), name);
+    const spec = parseRequirements(readFileSync(join(dir, 'requirements.md'), 'utf8'), humanize(name));
     out.push(`### ${spec.title}`, '');
     if (spec.intro) out.push(spec.intro, '');
     if (spec.requirements.length > 0) {
       for (const req of spec.requirements) out.push(`- ${req}`);
       out.push('');
     }
-    const links = ['requirements', 'design', 'tasks']
-      .filter((doc) => existsSync(join(dir, `${doc}.md`)))
-      .map((doc) => `[${doc}](.kiro/specs/${name}/${doc}.md)`);
-    out.push(`Spec: ${links.join(' · ')}`, '');
+    out.push(`Spec: ${specLinks(name).join(' · ')}`, '');
+  }
+  if (planned.length > 0) {
+    out.push('### Planned (specced, not built yet)', '');
+    for (const name of planned) {
+      const spec = parseRequirements(readFileSync(join(specsDir, name, 'requirements.md'), 'utf8'), humanize(name));
+      out.push(`- **${spec.title}**: ${specLinks(name).join(' · ')}`);
+    }
+    out.push('');
   }
   return out;
+}
+
+function specLinks(name) {
+  return ['requirements', 'design', 'tasks']
+    .filter((doc) => existsSync(join(specsDir, name, `${doc}.md`)))
+    .map((doc) => `[${doc}](.kiro/specs/${name}/${doc}.md)`);
+}
+
+/** Number of ticked checkboxes ("- [x]") in a spec's tasks.md; 0 when it has none or no file. */
+function tasksDone(name) {
+  const path = join(specsDir, name, 'tasks.md');
+  if (!existsSync(path)) return 0;
+  return (readFileSync(path, 'utf8').match(/^\s*[-*]\s+\[[xX]\]/gm) || []).length;
 }
 
 function main() {
@@ -155,3 +177,9 @@ function main() {
 }
 
 main();
+
+/** Folder name to a heading, for specs whose requirements.md has no usable title: "terrain-shaping" -> "Terrain shaping". */
+function humanize(name) {
+  const words = name.replace(/[-_]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
