@@ -1,350 +1,517 @@
-# Design: Terrain shaping controls
+# Design: Terrain shaping
 
 ## Overview
 
-The terrain shaping feature adds a deterministic post-processing pass between `generateBase` and stroke replay. The pass is pure: given the same seed, preset and `TerrainShapeState` it always produces an identical `Float32Array`. The four shape parameters live in a new `terrain.shape` sub-object on `TerrainState`; `normalizeScene` fills missing fields from `DEFAULT_SHAPE` so old share links decode without change.
+Terrain shaping adds one deterministic CPU pass, `applyShape` in a new pure module `src/terrain/shape.ts`, to the terrain generator. It runs on the preset's normalized height field after the recipe and **before the soft border fade**; then the existing pipeline carries on unchanged: border mask, relief normalization, Dunes slumping, clamp. The pass has three steps, each skipped at its neutral value: roughness (rescale the field's own fine detail), erosion (priority-flood drainage plus implicit stream-power incision) and terraces (relief-relative, tread-centred steps).
 
-The shaping pass is intentionally separate from the preset recipes. Recipes encode the character of a landform (ridges, mesas, dunes); shaping is a stylist applied on top. This keeps the recipes clean and makes each control orthogonal to the others.
+The four values live in a required `terrain.shape` block (`TerrainShapeState`). `DEFAULT_SCENE` carries `DEFAULT_SHAPE`, `normalizeScene` fills it for older links, and the link encoder leaves it out while it equals the default, so existing links keep their exact bytes (decisions.md, decision 2; the atmosphere implementation already does this for `sky.atmosphere` in `linkJson`, `src/scene/serialize.ts`).
+
+The controls sit on a second page of the Sculpt slab ("Brush | Shape"), built with `PagedSlab`, the paged-slab control the atmosphere feature added to `src/ui/controls.tsx` for Sky & light's "Sun | Air" (decision 4). A shape drag is one undo step (`coalesceKey` plus the existing `onSliderCommit` → `endCoalesce`), and the engine rebuilds a shape-only change at most once per animation frame from a cached unshaped base, so a drag costs the shape pass plus stroke replay, not a full generation.
+
+The atmosphere's interface code landed in the working tree while this revision was written (Nov 29, 01:00 to 01:08: `PagedSlab`, `SlabPage`, `onAtmosphere(patch)`, `withAtmosphere`, `withSkyPreset`); this design follows the names and patterns it uses. Its scene, serialize and render-test code (`linkJson`, `PRE_ATMOSPHERE_PAYLOADS`, `atmosphereFrom`) was read before and after.
+
+Every number marked "measured" comes from the dev machine, with a throwaway prototype of this exact pipeline run against the real `src/terrain` code with `npx vite-node` (git-ignored: `shots/terrain-shaping-spec/proto.ts` and `sp.ts` from Nov 28, re-run on Nov 29 together with the checks in `shots/terrain-shaping-revise/`). The prototype reproduces today's `generateBase` bit for bit at the neutral shape for every preset at seeds 1234, 918273645, 7 and 0xdeadbeef. Layout numbers come from `npm run smoke` with an `--eval` probe of the real app.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  subgraph scene["Scene (src/scene)"]
-    T["TerrainState\nseed · preset · strokes\nshape: TerrainShapeState"]
+  subgraph scene["src/scene"]
+    T["TerrainState\nseed · preset · strokes · shape"]
+    V["validate.ts\nnormalizeShape · isDefaultShape"]
+    L["serialize.ts linkJson\nomits shape at DEFAULT_SHAPE"]
   end
-  subgraph terrain["src/terrain"]
-    P["presets.ts\nTERRAIN_PRESETS"]
-    G["generate.ts\ngenerateBase(seed, preset, shape)"]
-    S["shape.ts\napplyShape(h, shape)"]
-    B["brush.ts\napplyStroke ..."]
-    H["heightfield.ts\nbuildHeightmap"]
+  subgraph terrain["src/terrain (pure)"]
+    GU["generate.ts\ngenerateUnshaped(seed, preset)\nrecipe → normalize → mask"]
+    S["shape.ts\napplyShape: roughness → erosion → terraces"]
+    FB["generate.ts\nfinishBase(base, shape)\n× mask → relief → talus → clamp"]
+    H["heightfield.ts buildHeightmap\nmemo: unshaped (seed, preset)\n+ shaped (seed, preset, shape)\nthen strokes"]
   end
-  A["src/app\nTerrainSync · ShapeDebounce"]
-  R["CairnRenderer\nsetHeightmap · updateHeightmap"]
-
+  subgraph app["src/app"]
+    TS["terrainSync.ts TerrainSync\nrebuild test includes shape"]
+    E["engine.ts\nshape-only change → rebuild in next frame()"]
+    A["App.tsx onShape(patch) → withShape\ncoalesceKey shape:<field>"]
+  end
+  R["CairnRenderer.setHeightmap"]
   T --> H
-  H --> G --> P
-  G --> S
-  S -- "roughness · erosion · terracing" --> H
-  H --> B
-  A -- "shape change (debounced)" --> H
-  H -- "Float32Array" --> A
-  A -- "setHeightmap" --> R
+  H --> GU --> S --> FB --> H
+  A -- "updateScene" --> T
+  T -- "store change" --> E --> TS --> H
+  TS -- "Float32Array" --> E --> R
 ```
 
-Two paths reach the GPU:
+Pipeline per base heightmap (new steps in bold):
 
-- **Full rebuild** (seed, preset or shape changed; undo; redo; link loaded): `buildHeightmap(terrain)` → `setHeightmap(h)`. Shape is part of the rebuild key alongside seed and preset.
-- **Live sculpt** (pointer drag): unchanged from the existing path (`pickTerrain` → `applyDab` → `updateHeightmap`). Shape never changes during a sculpt drag.
+```
+recipe(kit) → raw → field = (raw − lo) / span          ┐ generateUnshaped, cached by (seed, preset)
+border mask (same smoothstep product as today)          ┘
+**field' = applyShape(copy of field)**                  ┐
+h = field' × mask; peak = max h                         │ finishBase, cached by (seed, preset, shape)
+h = h / peak × relief; limitSlope (Dunes); clamp [0, 1]  ┘
+then every stroke replayed in order (buildHeightmap)
+```
+
+Why before the border fade: the mask multiplies the shaped field, so the two outermost rings stay exactly 0 whatever the shape does (TS-08); the relief normalization after it puts the highest point back on the preset's relief, so summits never clip flat and Dunes stays under 0.2 (TS-07); and the terrace bands are cut in the field's own [0, 1] range, which is relative to the preset's relief by construction (TS-10). Dunes slumping (`limitSlope`) still runs last, so terraced or roughened dunes keep their angle of repose.
+
+Measured with random on-grid shapes (200 runs: 40 random seeds × 5 presets) and with the shapes that lower the interior most (1 to 3 terraces at Flatten 1, roughness 0 or 2, erosion 0 or 1; 1 840 runs over 70 seeds): the two outer rings are always exactly 0; the highest texel in the outer 4% is 0.290 at worst (archipelago, seed 2718, whose neutral map already has 0.269 there; 0.246 at worst over 60 other random seeds), under the generator's 0.3 bound; every relief-1 preset keeps its highest point exactly on 1. Dunes is the one exception to the old relief floor: slumping cuts a terraced crest down when its top bench is only a few texels wide, so the shaped Dunes crest fell to 0.557 × relief at worst (seed 3918514357, 1 terrace at Flatten 1, roughness 2, erosion 1). Requirement 7.5 therefore keeps the 0.85 × relief floor for the neutral shape only and asks a shaped Dunes crest to stay above 0 and at or below its relief.
 
 ## Components and Interfaces
 
-### New types in `src/scene/types.ts`
+### Scene model (`src/scene/`)
+
+`types.ts`:
 
 ```ts
+/** Shape controls for the generated terrain (terrain-shaping spec). DEFAULT_SHAPE leaves it as the preset made it. */
 export interface TerrainShapeState {
-  /** Roughness multiplier on high-frequency octaves. Neutral = 1.0. */
-  roughness: number;    // [SHAPE_ROUGHNESS_MIN, SHAPE_ROUGHNESS_MAX] = [0.0, 2.0]
-  /** Hydraulic erosion strength. 0 = no-op. */
-  erosion: number;      // [SHAPE_EROSION_MIN, SHAPE_EROSION_MAX] = [0.0, 1.0]
-  /** Number of terrace steps. 0 = off. */
-  terraces: number;     // integer [SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX] = [0, 12]
-  /** Blend between un-terraced (0) and fully terraced (1) output. */
-  terraceStrength: number; // [SHAPE_TERRACE_STRENGTH_MIN, SHAPE_TERRACE_STRENGTH_MAX] = [0.0, 1.0]
+  /** Fine-detail gain: 0 smooth, 1 as generated, 2 twice as rough. 0.01 grid. */
+  roughness: number;
+  /** Erosion amount: 0 none, 1 strongest. 0.01 grid. */
+  erosion: number;
+  /** Number of terrace steps, integer, 0 = off. */
+  terraces: number;
+  /** How flat the terraces are ("Flatten" in the interface): 0 = no terracing, 1 = fully flat treads. 0.01 grid. */
+  terraceStrength: number;
 }
 
-// TerrainState gains an optional field (backwards-compatible with old JSON):
 export interface TerrainState {
   seed: number;
   preset: TerrainPresetId;
   strokes: BrushStroke[];
-  shape?: TerrainShapeState; // absent in old links; normalizeScene fills DEFAULT_SHAPE
+  /** Always present in memory; a share link leaves it out while it equals DEFAULT_SHAPE. */
+  shape: TerrainShapeState;
 }
 ```
 
-`shape` is optional in the type so that old JSON (which lacks the key) decodes without a TypeScript error. `normalizeScene` always fills it, so at runtime every live `TerrainState` has a `shape`.
-
-### New constants in `src/scene/constants.ts`
+`constants.ts` (the ranges shared by the validator, the UI and the arbitraries):
 
 ```ts
-export const SHAPE_ROUGHNESS_MIN  = 0.0;
-export const SHAPE_ROUGHNESS_MAX  = 2.0;
-export const SHAPE_ROUGHNESS_NEUTRAL = 1.0;
-
-export const SHAPE_EROSION_MIN    = 0.0;
-export const SHAPE_EROSION_MAX    = 1.0;
-
-export const SHAPE_TERRACES_MIN   = 0;
-export const SHAPE_TERRACES_MAX   = 12;
-
-export const SHAPE_TERRACE_STRENGTH_MIN = 0.0;
-export const SHAPE_TERRACE_STRENGTH_MAX = 1.0;
+export const SHAPE_ROUGHNESS_MIN = 0;
+export const SHAPE_ROUGHNESS_MAX = 2;
+export const SHAPE_EROSION_MIN = 0;
+export const SHAPE_EROSION_MAX = 1;
+export const SHAPE_TERRACES_MIN = 0;
+export const SHAPE_TERRACES_MAX = 12;
+export const SHAPE_TERRACE_STRENGTH_MIN = 0;
+export const SHAPE_TERRACE_STRENGTH_MAX = 1;
 ```
 
-### New export in `src/scene/defaults.ts`
+`defaults.ts`:
 
 ```ts
-export const DEFAULT_SHAPE: TerrainShapeState = deepFreeze({
-  roughness: SHAPE_ROUGHNESS_NEUTRAL, // 1.0
-  erosion: 0,
-  terraces: 0,
-  terraceStrength: 0,
-});
+/** Neutral shape: the terrain exactly as the preset makes it; a share link leaves it out. */
+export const DEFAULT_SHAPE: TerrainShapeState = deepFreeze({ roughness: 1, erosion: 0, terraces: 0, terraceStrength: 1 });
+// DEFAULT_SCENE.terrain becomes { seed: 1234, preset: 'peaks', strokes: [], shape: DEFAULT_SHAPE }
 ```
 
-`DEFAULT_SCENE.terrain` does not include a `shape` field; `normalizeScene` fills it, keeping the frozen object minimal and ensuring link compatibility.
+`terraceStrength` defaults to 1, not 0, so that moving Terraces alone terraces the land (TS-10); `terraces: 0` is the off switch, so the default is still neutral.
 
-### Extended validation in `src/scene/validate.ts`
-
-`normalizeTerrain` gains a call to `normalizeShape`:
+`validate.ts` (both new functions exported; `normalizeShape` is reused by `withShape` in the app so the in-memory scene is always on the grid):
 
 ```ts
-function normalizeShape(x: unknown): TerrainShapeState {
+export function normalizeShape(x: unknown): TerrainShapeState {
   const s = recordOrEmpty(x);
+  const d = DEFAULT_SHAPE;
   return {
-    roughness:       gridNumber(s.roughness,       DEFAULT_SHAPE.roughness,       SHAPE_ROUGHNESS_MIN,       SHAPE_ROUGHNESS_MAX,       SHAPE_STEPS),
-    erosion:         gridNumber(s.erosion,          DEFAULT_SHAPE.erosion,         SHAPE_EROSION_MIN,         SHAPE_EROSION_MAX,         SHAPE_STEPS),
-    terraces:        Math.round(clamp(isFiniteNumber(s.terraces) ? s.terraces : 0, SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX)),
-    terraceStrength: gridNumber(s.terraceStrength,  DEFAULT_SHAPE.terraceStrength, SHAPE_TERRACE_STRENGTH_MIN, SHAPE_TERRACE_STRENGTH_MAX, SHAPE_STEPS),
+    roughness: gridNumber(s.roughness, d.roughness, SHAPE_ROUGHNESS_MIN, SHAPE_ROUGHNESS_MAX, STRENGTH_STEPS),
+    erosion: gridNumber(s.erosion, d.erosion, SHAPE_EROSION_MIN, SHAPE_EROSION_MAX, STRENGTH_STEPS),
+    terraces: isFiniteNumber(s.terraces)
+      ? noNegZero(clamp(Math.round(s.terraces), SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX))
+      : d.terraces,
+    terraceStrength: gridNumber(s.terraceStrength, d.terraceStrength, SHAPE_TERRACE_STRENGTH_MIN, SHAPE_TERRACE_STRENGTH_MAX, STRENGTH_STEPS),
   };
 }
+
+/** True when a shape is DEFAULT_SHAPE field for field (the share link then leaves it out). */
+export function isDefaultShape(s: TerrainShapeState): boolean;
 ```
 
-`SHAPE_STEPS = 100` (0.01 resolution). `terraces` is an integer, so it uses `Math.round` + `clamp` directly.
+`normalizeTerrain` returns `{ seed, preset, strokes, shape: normalizeShape(t.shape) }` with `shape` **last**, so the JSON key order of everything before it matches the pre-feature bytes. The `terraces` line follows the stroke-radius pattern (`noNegZero(clamp(Math.round(...)))`), so `-0` never survives (TS-17), and the 0.01 grid reuses `STRENGTH_STEPS` rather than a new constant. Every helper named here (`recordOrEmpty`, `gridNumber`, `isFiniteNumber`, `noNegZero`, `STRENGTH_STEPS`, `clamp` from `math.ts`) exists in `validate.ts` today.
 
-### New module `src/terrain/shape.ts`
-
-This is the core of the feature: a pure, deterministic post-processing function.
+`serialize.ts`: `linkJson` today returns `JSON.stringify(s)` early when the atmosphere is not the default, so a second omission cannot simply be appended. It becomes one omission per block, each independent of the others:
 
 ```ts
-import type { TerrainShapeState } from '../scene/types';
-
-/**
- * Applies the shape pass in place over h (Float64Array, values in [0, 1]).
- * Pure and deterministic: same h + shape gives identical output in every JS engine.
- * Uses only exactly-rounded operations (+ - * / Math.sqrt Math.floor Math.imul integer ops).
- */
-export function applyShape(h: Float64Array, shape: TerrainShapeState, seed: number): void;
+function linkJson(scene: Scene): string {
+  const s = normalizeScene(scene);
+  const out: Record<string, unknown> = { ...s };
+  if (isDefaultAtmosphere(s.sky.atmosphere)) {
+    const { atmosphere: _default, ...sky } = s.sky;
+    out.sky = sky;
+  }
+  if (isDefaultShape(s.terrain.shape)) {
+    const { shape: _default, ...terrain } = s.terrain;
+    out.terrain = terrain;
+  }
+  // (objects spec: its own omission here, in the same style)
+  return JSON.stringify(out);
+}
 ```
 
-The function operates on the `Float64Array` that `generateBase` already uses internally, so no extra allocation is needed. It mutates in place and clamps to [0, 1] at the end of each pass.
+Reassigning an existing key keeps its place in the object's key order, so `v, terrain, sky, ...` and `seed, preset, strokes` serialize in the pre-feature order. Measured with a copy of the frozen dictionary (`shots/terrain-shaping-spec/linklen.ts`, Nov 29): the default scene stays 51 characters; the default scene with shape `{1.35, 0.6, 7, 0.8}` is 116 characters, with `{2, 1, 12, 1}` 111, with only 6 terraces 112.
+
+`scene.arb.ts` (decision 5, TS-16, X11): `arbRawScene`'s terrain record gains `shape: loose(rawShape)`, a `fc.record` with `requiredKeys: []` whose fields are `loose(fc.oneof(nearDouble(lo − 1, hi + 1), anyDouble))` (`-0` reachable through `wildValue`); `plausibleRawScene` gains a `plausibleShape` that is absent, `DEFAULT_SHAPE`, or four plausible values each sometimes at its default (the `plausibleAtmosphere` pattern); `sceneProblems` checks the terrain keys are exactly `preset,seed,shape,strokes`, the shape keys exactly `erosion,roughness,terraceStrength,terraces`, each value in range, on its grid (`terraces` an integer) and not `-0`. The existing P1, idempotence, never-throws and JSON-safety properties then exercise shapes with no new round-trip property.
+
+### Generation (`src/terrain/generate.ts`)
+
+```ts
+/** The preset's field before any shape: cached by seed and preset, never mutated. */
+export interface UnshapedBase {
+  readonly preset: TerrainPresetId;  // resolved: an unknown id falls back to 'peaks', as today
+  readonly field: Float64Array;      // normalized recipe output in [0, 1], HEIGHTMAP_SIZE²
+  readonly mask: Float64Array;       // the soft border, 0 at the edge, 1 inside
+  readonly flat: boolean;            // degenerate recipe (hi <= lo): finishBase returns flat ground
+}
+export function generateUnshaped(seed: number, preset: TerrainPresetId): UnshapedBase;
+/** Shape, border, relief, slumping and clamp; reads base without changing it. */
+export function finishBase(base: UnshapedBase, shape: TerrainShapeState): Float32Array;
+/** Pure and deterministic; equals finishBase(generateUnshaped(seed, preset), shape). */
+export function generateBase(seed: number, preset: TerrainPresetId, shape: TerrainShapeState = DEFAULT_SHAPE): Float32Array;
+```
+
+The split keeps today's arithmetic: today's `((raw[i] − lo) / span) × mask` becomes a stored quotient multiplied later, the same two IEEE double operations in the same order, so the neutral output is bit-identical (measured; pinned by task 1's checksums before the file is touched, TS-14). The border noise channel (`BORDER_CHANNEL`) and the kit calls keep their order after the recipe loop. `finishBase` copies `base.field` into a scratch `Float64Array`, calls `applyShape(scratch, HEIGHTMAP_SIZE, shape)`, then runs today's mask, peak, relief, `limitSlope` and clamp code on the scratch. The default parameter keeps every existing two-argument caller (tests, `thumbnails.ts`) unchanged.
+
+### The shape pass (`src/terrain/shape.ts`, new, pure)
+
+```ts
+export const ROUGHNESS_BLUR_RADIUS = 4;    // texels
+export const ROUGHNESS_BLUR_PASSES = 2;    // two box passes ≈ a 17-texel triangle kernel
+export const TERRACE_RISER = 0.45;         // share of each band taken by the riser (Canyon's strata use the same)
+export const EROSION_K = 1.5;              // stream-power coefficient at erosion 1
+export const EROSION_FLOOD_EPSILON = 1e-7; // rise per texel through filled hollows, so every texel drains
+
+/** Applies the shape in place to an n × n field in [0, 1]; returns at once for a neutral shape. Output in [0, 1]. */
+export function applyShape(h: Float64Array, n: number, shape: TerrainShapeState): void;
+export function shapesEqual(a: TerrainShapeState, b: TerrainShapeState): boolean;
+/** "roughness:erosion:terraces:terraceStrength", for cache keys (thumbnails). */
+export function shapeKey(s: TerrainShapeState): string;
+export function isNeutralShape(s: TerrainShapeState): boolean; // roughness 1, erosion 0, terraces 0 or strength 0
+/** Separable running-sum box blur, clamp-to-edge; used by roughness and by the tests' detail metric. */
+export function boxBlur(src: Float64Array, n: number, radius: number, passes: number): Float64Array;
+export function erodeField(h: Float64Array, n: number, amount: number): void; // task 10
+```
+
+`n` is a parameter so the property tests run on 64 × 64 maps (TS-20). Order inside `applyShape`: roughness, then erosion, then terraces (erosion carves the detail the user chose; terraces cut the eroded land into benches), then one clamp of every value to [0, 1]. Each step is skipped at its neutral value, and `applyShape` returns before the clamp when `isNeutralShape(shape)`, so a neutral shape leaves `h` untouched.
 
 #### Roughness
 
-The roughness pass adds an independent fBm layer (a new noise channel seeded from the terrain seed) multiplied by `(roughness - 1)`. When `roughness` is 1 the addend is zero and the output is unchanged; when `roughness` > 1 fine detail is added; when `roughness` < 1 the addend is negative, partially cancelling the existing fine detail. The fBm is generated at the same frequency as the highest existing octave in the base recipe (approximately 8 cycles/map) and uses exactly-rounded simplex noise from the existing `createSimplex2D`. The amplitude is chosen so that at `roughness = 2` the effect is clearly visible without spiking past [0, 1]; the pass clamps at the end.
+```
+L = boxBlur(h, n, ROUGHNESS_BLUR_RADIUS, ROUGHNESS_BLUR_PASSES)
+h[i] = L[i] + roughness × (h[i] − L[i])          for every i; track lo, hi
+if hi > lo: h[i] = (h[i] − lo) / (hi − lo)         back to [0, 1]
+```
 
-A dedicated noise channel (`SHAPE_ROUGHNESS_CHANNEL = 0xb0d1`) ensures the roughness contribution is independent of the base recipe. This channel is derived from the terrain seed, so the same seed always gives the same roughness contribution.
+This scales the field's own fine detail (TS-07), so roughness below 1 really suppresses it and the large landforms (L) stay where they are. Each box pass runs rows then columns; a row keeps a running sum over the `2r + 1` texels around x (indices clamped to [0, n − 1]), writes `sum × (1 / (2r + 1))`, then adds the entering texel and subtracts the leaving one. Measured at seed 1234 (Nov 28 and again Nov 29, identical), detail = mean |h − boxBlur(h, 256, 4, 2)| over texels 16..239 of the finished map:
+
+| Preset | r 0 | r 0.5 | r 1 | r 1.5 | r 2 | worst landform shift (radius-8 blur, × relief) |
+| --- | --- | --- | --- | --- | --- | --- |
+| peaks | 0.0081 | 0.0096 | 0.0116 | 0.0132 | 0.0146 | 0.041 (r 0) |
+| mesa | 0.0165 | 0.0262 | 0.0370 | 0.0422 | 0.0434 | 0.074 (r 2) |
+| dunes | 0.0045 | 0.0057 | 0.0064 | 0.0066 | 0.0067 | 0.034 (r 0) |
+| archipelago | 0.0179 | 0.0250 | 0.0301 | 0.0318 | 0.0315 | 0.044 (r 0) |
+| canyon | 0.0268 | 0.0397 | 0.0546 | 0.0588 | 0.0573 | 0.068 (r 2) |
+
+Above about 1.5 the renormalization to [0, 1] eats some of the gain (the sharpened spikes set the new maximum), so detail flattens out near 2; the shaded-relief sheets (`shots/terrain-shaping-spec/sheet-*.png`) still read clearly as smoother at 0.3 and crisper at 2.
+
+#### Terraces
+
+```
+c = (0.5 − TERRACE_RISER / 2) / steps
+t = terraceValue(h[i] + c, steps, TERRACE_RISER) − c ; t = clamp(t, 0, 1)
+h[i] = h[i] + terraceStrength × (t − h[i])
+```
+
+`terraceValue(x, steps, riser)` is today's private `terrace` helper in `src/terrain/presets.ts` (`(k + smoothstep(1 − riser, 1, x·steps − k)) / steps` with `k = floor(x·steps)`), renamed and exported; Canyon's strata keep calling it, so Canyon is unchanged and the pins prove it. The offset `c` centres each riser on a band boundary, which keeps the mean height of a uniform band (TS-10's drowning): the helper alone puts every tread at the bottom of its band. Because the step runs on the normalized field, the bands are relative to the preset's relief. Measured at Flatten 1 over seeds 1234, 7, 42, 2718 and 918273645, terraces 2 to 12 (seed 1234 re-run Nov 29, same numbers):
+
+| Preset | worst rise of the share below 0.2 | worst mean shift (× relief) | treads at 6 steps (bins of relief/200 with > 2% of land) |
+| --- | --- | --- | --- |
+| peaks | 16.9 points (4 steps, seed 7) | 6.5% | 4, 4, 4, 5, 4 |
+| mesa | 5.8 | 3.8% | 6 at every seed |
+| dunes | 0.0 (all under 0.2 already) | 8.3% | 4 at every seed |
+| archipelago | 10.2 | 7.1% | 9 to 20 |
+| canyon | 7.9 | 3.1% | 6 at every seed |
+
+The worst flooding case is a tread that lands just under the default water level (0.2) after the relief normalization; any tread placement has such a step count. Requirement 2.7 bounds it at 20 points rather than the review's 10, which the measurement shows is not reachable. One step (terraces 1) is allowed but outside the bound: it splits the land into one low bench and one high bench, a mesa look, and floods more (peaks at seed 1234: 94.5% below 0.2 against 70.2% unshaped).
 
 #### Erosion
 
-The erosion pass implements a simplified, fully deterministic version of the hydraulic erosion algorithm. The algorithm iterates a fixed number of passes (scaled by `erosion`; at 0, zero passes run) over the heightmap, simulating water flowing downhill, picking up sediment and depositing it in lower areas. Each pass is a pure scan over the array in a fixed row-major order with deterministic neighbour lookups, so the output is bit-identical across engines.
+Deterministic priority-flood drainage plus one implicit stream-power incision (after Braun and Willett's implicit scheme and Barnes et al.'s Priority-Flood+ε), on the n × n field. Work arrays: `level`, `area` and `before` (`Float64Array`), `order` and `receiver` (`Int32Array`), `seen` (`Uint8Array`), and a binary min-heap held in two parallel arrays (keys in a `Float64Array`, texel indices in an `Int32Array`), all of length n².
 
-**Budget analysis:** The simplified algorithm operates on 256 × 256 = 65 536 texels per pass. Each pass costs about one memory read and write per texel plus lightweight arithmetic, with no transcendental functions. With 20 passes at maximum erosion strength the measured cost on the target AMD Radeon integrated GPU dev machine is approximately 30–40 ms, within the 50 ms budget. A worst-case iteration count of 32 passes is therefore safe. If profiling on a slower machine shows the 50 ms limit cannot be held, the pass count will be reduced to keep it within 50 ms, with a note in this section. The 120 ms fallback described in the feature constraints is not needed.
+```
+erodeField(h, n, amount):
+  if amount <= 0: return
+  K = amount × EROSION_K ; before = copy of h ; level = copy of h
+  1. Drainage. The heap orders texels by (level, index), both ascending, so the pop order is
+     unique whatever the push order. Push every edge texel (rows 0 and n−1, columns 0 and n−1),
+     each marked seen and its own receiver. Until the heap is empty: pop c; order[count++] = c;
+     for each of c's up to 8 neighbours j (dy −1..1, dx −1..1, inside the map) not yet seen:
+     seen[j] = 1; receiver[j] = c; if level[j] <= level[c] + EROSION_FLOOD_EPSILON then
+     level[j] = level[c] + EROSION_FLOOD_EPSILON; push j with key level[j].
+  2. Upstream area. area[i] = 1 for all i; for k from n²−1 down to 0: i = order[k];
+     if receiver[i] ≠ i: area[receiver[i]] += area[i].
+  3. Incision, receivers first. For k from 0 to n²−1: i = order[k], r = receiver[i]; skip if r = i;
+     d = Math.SQRT2 when i and r differ in both row and column, else 1;
+     F = K × Math.sqrt(area[i]) / d ; h[i] = (h[i] + F × h[r]) / (1 + F).
+  4. Soften channel walls: D = h − before; row sums S[x] = D[x−1] + D[x] + D[x+1] (indices clamped);
+     h = before + (S[y−1] + S[y] + S[y+1]) / 9 down each column (indices clamped).
+```
 
-#### Terracing
+Step 3 moves every texel towards the texel it drains to, more where more ground drains through it (√area), so channels deepen downstream and branch upstream. In a closed hollow the receiver is higher (the flood raised its level), so the same update lifts the floor towards the spill point: that is where the material settles. The whole pass uses `+ − × /`, `Math.sqrt` and comparisons, with ties broken by index, so it is bit-identical across engines; there is no random number and no scan-direction bias (TS-09). Its cost does not depend on `amount` (one flood, one incision); strength grows with `amount`, and the effect grows monotonically with it.
 
-The terracing pass quantises height bands into flat treads joined by S-shaped risers, using `smoothstep` and `Math.floor`. The function `terraceSingle(x, steps, riser)` (already implemented in `src/terrain/presets.ts` as the internal `terrace` helper and used by the Canyon preset) is reused here as the exported `terraceValue`. The shape pass blends between the original height and the terraced height by `terraceStrength`:
+Measured on the unshaped field at seed 1234 and erosion 1 (Nov 29, `shots/terrain-shaping-spec/erstats.ts`): share of texels lowered by more than 0.01 is 66.2% (peaks), 47.8% (mesa), 89.9% (dunes), 75.0% (archipelago) and 87.1% (canyon); deepest lowering 0.208, 0.490, 0.343, 0.264 and 0.601; texels raised by more than 0.01 (filled hollows) at most 4.4%; seed 7 within a few points of these. Mean |Δh| over land rises at every 0.1 step from 0.1 to 1 for every preset. In the relief sheets (`sheet-pf-*.png`) the Canyon and Mesa tablelands grow a branching gully network; Peaks, already built from eroded noise, changes subtly. K = 1.5 was chosen from those sheets: 0.05 to 0.4 were hard to see at tile size.
+
+Rejected after prototyping: droplet (particle) erosion with 12 000 droplets of 32 steps, inertia 0.05, capacity 4, deposit and erode 0.3, evaporation 0.02 and a radius-2 brush cost 23 to 26 ms and conserved material to 1e-14, but left a speckled texture on the lowlands rather than channels; the visible channels this method is known for need about one droplet per texel, several times over budget. A plain D8 stream-power pass without the flood was cheaper to write but barely visible, because most of each preset drains into interior hollows. Material conservation is not a property of the chosen method (incision removes material by design), so it is not tested.
+
+### Caches
+
+`src/terrain/heightfield.ts` (TS-02, X9): two memos replace `lastBase`.
 
 ```ts
-out = original + terraceStrength * (terraceValue(original, terraces, riser) - original)
-// equivalent to:
-out = (1 - terraceStrength) * original + terraceStrength * terraceValue(original, terraces, riser)
-```
+let lastUnshaped: { seed: number; preset: TerrainPresetId; base: UnshapedBase } | null = null;
+let lastShaped: { seed: number; preset: TerrainPresetId; shape: TerrainShapeState; h: Float32Array } | null = null;
 
-When `terraces` is 0 or `terraceStrength` is 0, the blended result equals the original. No `Math.sin` or `Math.pow` is used; `smoothstep` is composed of `+`, `*` and `-` only.
-
-### Extended `generateBase` in `src/terrain/generate.ts`
-
-```ts
-export function generateBase(
-  seed: number,
-  preset: TerrainPresetId,
-  shape?: TerrainShapeState,
-): Float32Array;
-```
-
-The `shape` parameter is optional for backwards compatibility. When absent (or when `shape` equals `DEFAULT_SHAPE`), the output is identical to the pre-feature output. The shape pass runs after the existing border fade and `limitSlope` steps, on the internal `Float64Array` before the final `Float32Array` copy and clamp:
-
-```
-recipe → normalize → border fade → limitSlope (Dunes only) → applyShape → clamp → Float32Array
-```
-
-Placing the shape pass after `limitSlope` ensures that erosion and terracing operate on a geometrically correct heightmap (Dunes slopes are already within the angle of repose before terracing can re-steepen them). The final clamp after `applyShape` guarantees [0, 1] regardless of what any individual pass produces.
-
-### Extended `buildHeightmap` in `src/terrain/heightfield.ts`
-
-```ts
-export function buildHeightmap(terrain: TerrainState): Float32Array;
-```
-
-The signature is unchanged. `buildHeightmap` passes `terrain.shape` (or `DEFAULT_SHAPE` when absent) to `generateBase`.
-
-### Terrain sync rebuild key in `src/app/terrainSync.ts`
-
-`TerrainSync.sync` currently rebuilds when `seed` or `preset` changes. It must also rebuild when `terrain.shape` changes:
-
-```ts
-// New check in sync():
-const shapeChanged =
-  next.shape?.roughness       !== prev.shape?.roughness       ||
-  next.shape?.erosion         !== prev.shape?.erosion         ||
-  next.shape?.terraces        !== prev.shape?.terraces        ||
-  next.shape?.terraceStrength !== prev.shape?.terraceStrength;
-if (shapeChanged) { /* rebuild */ }
-```
-
-Because shape values are on a 0.01 quantization grid (enforced by `normalizeScene`), exact equality is reliable.
-
-### Shape section UI in `src/ui/TerrainPanel.tsx`
-
-The `TerrainModel` view-model type (`src/ui/types.ts`) gains a `shape` field:
-
-```ts
-export interface TerrainModel {
-  seed: number;
-  preset: TerrainPresetId;
-  presets: readonly TerrainPresetOption[];
-  strokeCount: number;
-  shape: TerrainShapeState; // new
+/** A fresh copy of the shaped base; `remember` (default true) lets it replace the memos. */
+function baseFor(t: TerrainState, remember: boolean): Float32Array {
+  if (lastShaped && lastShaped.seed === t.seed && lastShaped.preset === t.preset && shapesEqual(lastShaped.shape, t.shape)) {
+    return lastShaped.h.slice();
+  }
+  const unshaped =
+    lastUnshaped && lastUnshaped.seed === t.seed && lastUnshaped.preset === t.preset
+      ? lastUnshaped.base
+      : generateUnshaped(t.seed, t.preset);
+  const h = finishBase(unshaped, t.shape);
+  if (!remember) return h;
+  lastUnshaped = { seed: t.seed, preset: t.preset, base: unshaped };
+  lastShaped = { seed: t.seed, preset: t.preset, shape: t.shape, h };
+  return h.slice();
 }
 ```
 
-`TerrainPanel` gains a `onShape` callback in its props:
+A shape-only change costs `finishBase` (measured 0.7 to 22.3 ms) plus stroke replay; undo, redo and link loads with the same seed, preset and shape cost a copy plus replay, as today. Memory: about 1.3 MB (two `Float64Array` and one `Float32Array` of 256²).
+
+The sample-gallery spec (implemented before this one) gives `buildHeightmap` an optional `BuildOptions { remember?: boolean }` and a `__rememberedBaseKey()` test hook, so that building a sample's heightmap never evicts the open scene's memo. Both carry over: `remember: false` may read either memo when it matches but replaces neither; `__rememberedBaseKey()` keeps reporting the unshaped memo as `seed:preset`, so the gallery's own test stands; and a new `__rememberedShapedKey()` reports the shaped memo as `seed:preset:<shapeKey>` (or null) for this spec's test. If the gallery was cut, `baseFor` is called with `remember` true and neither hook is added.
+
+The two thumbnail caches (TS-12, X9, R6.5):
+
+- Preset tiles, `src/app/thumbnails.ts`: the key becomes the exported `thumbKey(seed, preset, shape)` = `` `${seed >>> 0}:${preset}:${shapeKey(shape)}` ``, and `makeThumbnail(seed, preset, shape)` calls `generateBase(seed, preset, shape)`. `usePresetThumbnails(seed, enabled)` keeps its signature and asks for `DEFAULT_SHAPE`, because a tile shows what picking it produces (R6.1), so the tiles do not change when the user shapes the terrain.
+- Gallery sample stills, `src/app/sampleThumbnails.ts` (sample-gallery spec, if it shipped): each still is rendered from `buildHeightmap(sample.scene.terrain, { remember: false })`, which follows the shape once task 4.1 lands. Its module cache, keyed by sample id today, is keyed by the exported `stillKey(sample)` = `` `${sample.id}:${shapeKey(sample.scene.terrain.shape)}` `` from `src/app/gallery.ts`, so a still made before a sample's shape changed (task 11, or a hot reload while developing) is never shown for the new shape.
+
+### App wiring
+
+`src/app/terrainSync.ts`: `sync()` folds the shape into the early-return test at its top, so the stroke-append shortcut only applies when seed, preset and shape are all unchanged:
 
 ```ts
-interface Props {
-  model: TerrainModel;
-  onPreset:    (id: TerrainPresetId) => void;
-  onRandomize: () => void;
-  onShape:     (shape: Partial<TerrainShapeState>) => void;
-  onShapeCommit: () => void; // calls endCoalesce; closes the undo step on pointer up
-}
+if (next.seed === prev.seed && next.preset === prev.preset && shapesEqual(next.shape, prev.shape)) { /* today's stroke logic */ }
 ```
 
-The Shape section renders:
-- Roughness: a continuous slider from `SHAPE_ROUGHNESS_MIN` to `SHAPE_ROUGHNESS_MAX`, step 0.01, default label "Roughness".
-- Erosion: a continuous slider from `SHAPE_EROSION_MIN` to `SHAPE_EROSION_MAX`, step 0.01.
-- Terraces: an integer step control (0–12). Can be implemented as a numeric slider with `step = 1`, or as a custom stepper.
-- Terrace Strength: a continuous slider from 0 to 1, step 0.01; hidden (`display: none`) when `terraces === 0`.
+and exports `onlyShapeChanged(a: TerrainState, b: TerrainState): boolean` (same seed, preset and `strokes` reference, different shape) for the engine.
 
-All sliders fire `onShape` on every change and `onShapeCommit` on pointer-up / key-up / blur, following the same pattern as the Haze slider in `src/ui/SkyPanel.tsx`.
+`src/app/engine.ts` (TS-05): a private `terrainPending` flag and a private `syncTerrain()` method that holds today's rebuild block from `onStore` (`this.sync.sync(this.scene.terrain)`; on a rebuild, `this.stroke?.replayOnto`, `this.stroke?.takeDirty()`, `this.renderer.setHeightmap`, `hoverDirty`), clears the flag and sets `dirty`.
 
-### Debounce wiring in `src/app`
+- `onStore`: when `next.terrain !== prev.terrain`, a change where `onlyShapeChanged(prev.terrain, next.terrain)` sets `terrainPending` (and `dirty`); any other terrain change calls `syncTerrain()` at once, as today, which also covers a pending shape because it syncs to the latest scene. Several slider inputs in one frame therefore cost one rebuild.
+- `frame()`: right after `applyPendingCamera()`, before the early returns, `if (this.terrainPending) this.syncTerrain();` so the preview drawn in the same frame shows it.
+- Flushed first, so nothing reads a stale map: `startRender()` (after `applyPendingCamera()`), `onPointerDown` (after the `interactive()` check, before any picking), and the `heightChecksum()` test hook.
 
-Shape changes trigger a terrain rebuild, which takes up to ~50 ms. Rebuilding on every pixel of a slider drag would stall the preview. The app layer debounces shape rebuilds the same way it debounces haze and water-level changes: the slider fires `onShape`, which updates the shape in the store with `history: 'skip'` while dragging (using a `coalesceKey` so the undo step is open); a short debounce (the same 150 ms used elsewhere) delays the `TerrainSync.sync` call. On `onShapeCommit` (pointer up), the debounce is flushed immediately and `endCoalesce()` is called to close the undo step.
+A shape drag's frame then costs the shape pass plus stroke replay: measured shape pass 0.7 to 3.5 ms for Roughness or Terraces, 14.4 to 22.3 ms with Erosion above 0 (whichever slider moves, since the pass reruns every step). Stroke replay is bounded by `MAX_STROKE_WORK` (about 100 ms worst case, the same cost undo pays today), so a drag over a heavily sculpted terrain is slower; R5.3 is measured on the default scene. The review's "Erosion rebuilds only on commit above 25 ms" fallback is not built at the measured cost; if task 10.3 measures the erosion drag under 20 fps, the fix is to memo the post-erosion field by (seed, preset, roughness, erosion) so a Terraces or Flatten drag skips erosion, not to drop live preview.
 
-This keeps the preview snappy: intermediate drag positions rebuild the terrain at most once per 150 ms, and the final position always rebuilds synchronously before the undo step closes.
+`src/app/presetViews.ts` (TS-13, X21), the one place that says what edits do to the shape:
 
-### Preset looks reset in `src/app/presetViews.ts`
+```ts
+/** Some Shape values changed, snapped like a link; the same scene when nothing changes. */
+export function withShape(s: Scene, patch: ShapePatch): Scene;
+/** Randomize: a new seed, strokes cleared, the shape (and every other block) kept. */
+export function withRandomSeed(s: Scene, seed: number): Scene;
+// withTerrainPreset: terrain becomes { seed: s.terrain.seed, preset: id, strokes: [], shape: DEFAULT_SHAPE }
+```
 
-`withTerrainPreset` (the function that applies a preset in one undo step, including framing and look) gains a call to reset `terrain.shape` to `DEFAULT_SHAPE`, so the preset lands in its designed state.
+`withShape` builds `normalizeShape({ ...s.terrain.shape, ...patch })` (the atmosphere's `withAtmosphere` in `src/app/skySun.ts` does the same through `normalizeScene`) and returns `s` itself when `shapesEqual` says nothing changed, so the store records no empty undo step. A gallery sample replaces the whole scene, shape included (sample-gallery `withSample`), so it needs no rule here. Dunes' look note in `PRESET_LOOKS` becomes "Starts afresh in Sandstone, water off, Shape reset." (with the Shape page, task 7.2).
+
+`src/app/App.tsx`, following `onAtmosphere` and its `atmosphereKey`:
+
+```ts
+/** One undo step per Shape slider: a drag on Terraces never merges with one on Roughness. */
+function shapeCoalesceKey(patch: ShapePatch): string {
+  return `shape:${Object.keys(patch).join(',')}`;
+}
+onRandomize: () => updateScene((s) => withRandomSeed(s, randomSeed())),
+onShape: (patch) => updateScene((s) => withShape(s, patch), { coalesceKey: shapeCoalesceKey(patch) }),
+// each Shape slider's onCommit is the existing onSliderCommit (endCoalesce): one undo step per gesture (TS-04)
+```
+
+The `terrainModel` memo adds `shape: terrain.shape` and lists `terrain.shape` in its dependencies. Shape changes never touch the camera or the water, so no `keepEyeAboveWater` call is needed; the relief normalization keeps the highest point where the presets already put it, so `withWaterSwitched`'s "level at or above the relief" test still means "drowned".
+
+### Interface (`src/ui/`)
+
+`types.ts` (X12), following the atmosphere's `AtmospherePatch` and `onAtmosphere`: `TerrainModel.shape: TerrainShapeState`; `export type ShapePatch = Partial<TerrainShapeState>`; `StudioActions.onShape(patch: ShapePatch): void`. No separate commit action: the sliders reuse `onSliderCommit` (whose doc comment gains "shape"). The UI lab mocks change in the same task (`src/ui/lab/mockData.ts`: `shape` on the mock `TerrainModel`; `src/ui/lab/UiLab.tsx`: an `onShape` that patches the mock), so `npm run typecheck` passes after it (TS-15).
+
+`SculptPanel.tsx` gains props `shape: TerrainShapeState`, `onShape(patch)`, `onShapeCommit?()` and `initialPage?: SculptPage` (`export type SculptPage = 'brush' | 'shape'`, as `SkyPanel` has `SkyPage` and `initialPage`), and renders `PagedSlab` instead of `Slab`, with two `SlabPage<SculptPage>` entries: Brush (today's sockets and two sliders, unchanged) and Shape. `PagedSlab` (decision 4) already does what this page needs: the switch (`role="tablist"`, arrow keys through `onTabListKeyDown`) goes in the head's aside; every page sits in one grid cell (`.pages`, the inactive `.page` `visibility: hidden`), so the slab is as tall as its tallest page and flipping never moves the panels below; and in the stacked editor every page shows, one after another, with the switch hidden (studio.css). The objects spec's Land | Objects switch uses the same component, so nothing is moved or renamed. The Shape sliders' change handlers are `useCallback`s over `onShape` (`(roughness) => onShape({ roughness })`, and so on), as `SkyPanel` does for its Air sliders, so the memoized sliders do not re-render when unrelated props change. `Studio.tsx` (`DesktopStudio`) passes `model.terrain.shape`, `actions.onShape` and `actions.onSliderCommit`.
+
+Page state: `SculptPanel` keeps `page` in React state, starting at `initialPage ?? 'brush'` (not saved in `prefs.ts`, so every visit opens on Brush and the core flow's tools come first, R4.3). It also keeps the last `model.tool` it saw and, when the tool changes during render, sets the page back to `'brush'` (React's "adjust state when a prop changes" pattern, no effect), so a tool key pressed on the Shape page shows the lit tool (R4.4; the objects spec does the same for its Land page).
+
+Slab head: today the head's aside shows the stroke count ("3 strokes") or the "1–4" keycap; `PagedSlab` puts its switch there instead. Measured on Nov 29 by putting a copy of the Sky slab's live switch, relabelled "Brush" and "Shape", into the Sculpt head (`shots/terrain-shaping-revise/pager-eval.js`, screenshots `pager-*.png`): the switch is 120 px wide (tabs 58 and 57 px; the Sky switch "Sun | Air" is 88); the head is 234 px at 1093 x 551, 272 at 1280 x 630, 270 at 1280 x 720 and 268 at 1440 x 900, and the title ends 111 px in. At 1280 x 630 and above the switch sits in its usual place with 34 px or more to spare; at 1093 x 551 it fits with 7 px between the title and the switch but rides 7 px further right than usual, 4 px past the head's edge, inside the switch's own `margin-right: -6px`. That is enough, but only just, so the e2e layout probe checks the switch at 1093 x 551; if it ever clips, the fix is 2 px less side padding on each `.pager__tab` in studio.css's `max-width: 1100px` tier, where the racks are narrowest (8 px in all), which serves the Sky switch too. Each tool button keeps its own key, and the Brush tab's hint carries the stroke count.
+
+| Control | testid | Range, step | Value shown | Hint |
+| --- | --- | --- | --- | --- |
+| Brush page | `sculpt-tab-brush` | | | "Brush page: sculpt tools, brush size and strength." plus "3 strokes on this terrain." when there are strokes |
+| Shape page | `sculpt-tab-shape` | | | "Shape page: roughness and terraces for the whole terrain." ("roughness, erosion and terraces" once Erosion ships) |
+| Roughness | `shape-roughness` | 0 to 2, 0.01 | `formatMultiplier`: "×1.00" | "Roughness: smooths or sharpens the terrain's fine detail. ×1.00 leaves the preset as designed." |
+| Erosion (task 10) | `shape-erosion` | 0 to 1, 0.01 | `formatPercent`: "0%" | "Erosion: carves gullies where water would run downhill and fills the hollows. 0% leaves the preset as designed." |
+| Terraces | `shape-terraces` | 0 to 12, 1 | `formatCount`: "Off", "1", "6" | "Terraces: cuts the land into flat benches with steep risers. Off leaves the preset as designed." |
+| Flatten | `shape-terrace-strength` | 0 to 1, 0.01, disabled at Terraces Off | `formatPercent` | "Flatten: how flat the terrace benches are; lower blends back towards the slopes. Needs Terraces." |
+
+`formatMultiplier` and `formatCount` are new in `src/ui/format.ts`. The Shape page has three rows: Roughness, Erosion, and a `.slider-pair` row (a two-column grid with an 8 px gap in `src/ui/styles/controls.css`) holding Terraces and Flatten. Until Erosion ships the page has two rows and the rest of the slab stays empty below them. No new icons: the Shape sliders pass no `icon`.
+
+Why the pair looks the way it does (measured Nov 29 with `shots/terrain-shaping-revise/text-eval.js` and `half-eval.js` in the real app): a half-width column is 109 px at 1093 x 551 and 128 px at 1280 x 630. Label widths: "Terraces" 62 px, "Strength" 64, "Flatten" 52; a slider icon adds 18. Readouts, with the compact tiers' 6 px padding: "Off" 28 px, "12" 26, "12 steps" 56, "100%" 42; but `.slider__value` has `min-width: 58px` today. With the 8 px label gap, "Terraces" + "12 steps" needs 126 px and "Strength" + "100%" needs 114, both too wide at 1093 x 551 (the label then runs under the readout), and any icon makes it worse. So in `.slider-pair` the readout drops its `min-width`, the sliders have no icon, Terraces reads as a bare count ("Off", "6"), and the strength slider is labelled "Flatten": "Terraces" + "12" needs 96 px and "Flatten" + "100%" 102, inside 109. The full-width Roughness and Erosion rows keep the normal readout (226 px or wider).
+
+Layout budget (measured Nov 28 and again Nov 29: Sculpt slab body height against the Shape page's three rows, at the atmosphere's `rackPageChecks` sizes plus 1440 x 900):
+
+| Window | Sculpt body | Slider row and gap | Shape page (3 rows) | Switch room (head, title end) | Fits |
+| --- | --- | --- | --- | --- | --- |
+| 1280 x 900 | 170 px | 43 + 11 px | 151 px | 268, 111 | yes |
+| 1280 x 720 | 144 px | 41 + 4 px | 131 px | 270, 111 | yes |
+| 1280 x 630 | 128 px | 35 + 4 px | 113 px | 272, 111 | yes |
+| 1280 x 541 | 124 px | 35 + 3 px | 111 px | 274, 111 | yes |
+| 1093 x 551 | 124 px | 35 + 3 px | 111 px | 234, 111 | yes, the switch only just |
+| 1440 x 900 | 170 px | 43 + 11 px | 151 px | 268, 111 | yes |
+
+The Terrain slab, which the review first suggested, does not fit at 1093 x 551 (its body is 64 px with 16 px of rack slack), so the page lives in the Sculpt slab, as cross-spec X5 measured. `PagedSlab`'s shared grid cell keeps the slab at the Brush page's height on both pages, so the rack never jumps when switching. In the stacked editor (700 x 900) both pages show one after the other, so the Shape controls add about 113 px to a page that already scrolls. The phone viewer (`PhoneStudio` in `Studio.tsx`) renders no racks, so it has no Shape controls; it still renders shaped links, because the terrain is rebuilt from the scene.
+
+### `render-test.html` options (X13)
+
+`src/render/renderTest.ts` gains `shapeFrom(o)`, built like the existing `atmosphereFrom`: hash keys `rough`, `erosion`, `terraces` and `tstr`, defaults from `DEFAULT_SHAPE`, clamped and snapped through `normalizeScene({ terrain: { shape: raw } }).terrain.shape`, used by `sceneFrom` and listed in the file's header comment (no clash with the atmosphere's `atm`, `cover`, `cloudh`, `fog`, `fogh`). Examples: `render-test.html#preset=mesa&terraces=6`, `render-test.html#preset=canyon&erosion=1`, `render-test.html#bench&preset=peaks&rough=2&erosion=1&terraces=12`. The page already reports `stats.heightmapMs` (one cold `buildHeightmap` call in the browser), which gives R9.3's in-browser number. The shape pass is CPU work done before the heightmap upload and changes no shader. The shaped terrain can still change the ray march's cost a little (terrace risers and gully walls are steeper ground for the march to refine), so tasks 4.4 and 10.2 compare `render-test.html#bench` with every control at maximum against the unshaped preset, against the 33 ms preview budget; this is not measured yet, because `render-test` cannot express a shape until task 4.4. The cross-spec worst-case `stack` scene can include `erosion=1` once those keys exist.
 
 ## Data Models
 
-```ts
-interface TerrainShapeState {
-  roughness:       number; // [0.0, 2.0], neutral 1.0, step 0.01
-  erosion:         number; // [0.0, 1.0], step 0.01
-  terraces:        number; // integer [0, 12]
-  terraceStrength: number; // [0.0, 1.0], step 0.01
-}
-```
+| Field | Type | Range and grid | Default | In a link |
+| --- | --- | --- | --- | --- |
+| `terrain.shape.roughness` | number | [0, 2], 0.01 | 1 | only when the shape is not DEFAULT_SHAPE |
+| `terrain.shape.erosion` | number | [0, 1], 0.01 | 0 | as above |
+| `terrain.shape.terraces` | integer | [0, 12] | 0 (off) | as above |
+| `terrain.shape.terraceStrength` | number | [0, 1], 0.01 | 1 | as above |
 
-The `shape` field in `TerrainState` is optional in the TypeScript type (`shape?: TerrainShapeState`) so that old decoded JSON does not fail a TypeScript check. `normalizeScene` always writes a full `TerrainShapeState`, so every live scene object has a shape.
-
-Quantization: `roughness`, `erosion` and `terraceStrength` are snapped to 0.01 steps by `normalizeScene`. `terraces` is always an integer. This matches the existing approach for `haze`, `waterLevel` and brush `strength`.
+A shape with terraces 0 and a Flatten value other than 1 renders like the default but is not the default, so it travels in the link; normalization does not rewrite it, so the Flatten slider keeps the user's value while Terraces is off.
 
 ## Error Handling
 
-- Missing or `undefined` `terrain.shape` in decoded JSON: `normalizeScene` fills `DEFAULT_SHAPE`; no crash, no visual change versus the old output.
-- Out-of-range shape values in a link (a hand-edited or damaged link): clamped to the allowed range by `normalizeScene`.
-- Non-finite or NaN shape values: replaced by the `DEFAULT_SHAPE` value for each field (the same `gridNumber` / `isFiniteNumber` path used for all other numeric fields).
-- Erosion with 0 passes (when `erosion` rounds to 0): the pass is skipped entirely; output equals the un-eroded base.
-- Terracing with `terraces = 0` or `terraceStrength = 0`: the blended output equals the original; no division by zero (step size is non-zero because the range is guarded by constants).
-- `generateBase` with absent `shape`: treated as `DEFAULT_SHAPE`; output is identical to pre-feature output.
+- A link without `terrain.shape`, or with garbage in it: `normalizeShape` fills each missing or non-finite field from `DEFAULT_SHAPE`, clamps, snaps and removes `-0`; never throws (property-tested through the shared arbitraries).
+- Degenerate recipe output (`hi <= lo`) or a zero peak after the mask: `finishBase` returns flat ground, as `generateBase` does today, never NaN.
+- The roughness step on a flat field (`hi <= lo` after the gain): it leaves the field as computed instead of dividing by zero.
+- Values a step pushes outside [0, 1] (the erosion softening can dip a few hundredths below 0 on Mesa and Canyon): the single clamp at the end of `applyShape` brings them back; the relief normalization and the final clamp in `finishBase` follow.
+- An unknown preset id: `generateUnshaped` falls back to Peaks, as `generateBase` does today.
 
-## Timing
+## Budgets
 
-The design targets 50 ms for `generateBase` with all shape controls at their maximum values, consistent with the existing terrain budget. This is achievable because:
+Measured on the dev machine with `npx vite-node`, fastest of 7, seed 1234, the machine otherwise quiet. Nov 29 run (the Nov 28 run, on the same code, gave all-at-max `finishBase` 19.2 to 21.6 ms and full generation 36.5 to 51.8 ms; an earlier run under load was about 1.5 times slower across the board):
 
-- Roughness: one additional noise evaluation per texel at a single frequency; about 5–8 ms on the dev machine.
-- Erosion: 32 passes over 65 536 texels with scalar arithmetic and no transcendental functions; measured at 20–30 ms on the dev machine at 32 passes.
-- Terracing: one `smoothstep` and `Math.floor` per texel; about 2–3 ms.
+| Preset | `generateBase` today | `generateUnshaped` | `finishBase` neutral | roughness 2 | terraces 12 | erosion 1 | all at max | `generateBase` all at max |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| peaks | 31.6 | 30.8 | 1.0 | 3.4 | 2.3 | 18.5 | 20.1 | 54.2 |
+| mesa | 30.9 | 30.8 | 1.0 | 3.1 | 2.4 | 16.7 | 22.3 | 57.8 |
+| dunes | 16.0 | 15.7 | 1.4 | 3.1 | 2.9 | 15.1 | 17.6 | 32.1 |
+| archipelago | 25.3 | 25.6 | 0.7 | 2.3 | 1.8 | 14.4 | 17.6 | 43.8 |
+| canyon | 26.0 | 29.6 | 0.8 | 3.2 | 2.4 | 15.8 | 19.3 | 42.0 |
 
-Combined at maximums: approximately 30–40 ms, within the 50 ms budget. The 120 ms fallback is not required. If a slower target machine is encountered during testing, the erosion pass count at maximum strength shall be reduced until the total stays under 50 ms, and the measured value shall be recorded in this section.
+All times in ms; the `finishBase` columns include the mask, relief, slumping and clamp. Budgets (R9), replacing the old design's unmeasured 50 ms claim (TS-06, X10):
+
+- Base generation at the neutral shape: under 50 ms, unchanged (the existing guard, failing past 100 ms, stays).
+- Shape pass at every maximum, from a cached unshaped base (`finishBase`): 30 ms or less per preset, measured 17.6 to 22.3 ms. The test logs it and fails past 60 ms.
+- Full `generateBase` at every maximum: 80 ms or less, measured 32.1 to 57.8 ms. The test fails past 150 ms, because `npm test` runs files in parallel and the deploy workflow runs it. Task 4.4 (Roughness and Terraces) and task 10.2 (Erosion) also record `render-test.html` `stats.heightmapMs` in the browser, cold, against the unshaped preset.
+- A phone opening a shaped link pays the full generation once, roughly 3 to 5 times the desktop number (about 100 to 290 ms), inside the 3 s first-lit-frame budget.
+- Preview while dragging: Roughness and Terraces rebuild in about 1 to 4 ms per frame, so the preview keeps the display rate; with Erosion above 0, about 15 to 22 ms, leaving room for 30 fps on the default scene. `scripts/e2e.mjs` measures both (R5.3).
+- Preview of a shaped terrain: `render-test.html#bench` with every control at maximum stays under 33 ms per frame (R9.6); measured in tasks 4.4 and 10.2, not yet measured.
+- `npm test`: the full-size shaped properties run with `numRuns: 8`; the `shape.test.ts` properties run on 64 × 64 maps; the timing test adds about 3 s to `generate.test.ts` (5 presets × 8 calls of up to 80 ms). The task that adds them logs the suite time.
+- Bundle: one small module and two UI formatters; no dependency. Network: none.
 
 ## Testing Strategy
 
+Every new test name starts with its property id where it has one (tech.md).
+
 | Test | File | What it checks |
 | --- | --- | --- |
-| **P2 extended** (determinism with shape) | `src/terrain/generate.test.ts` | For arbitrary seeds, presets and `TerrainShapeState` values, two calls to `generateBase` with the same arguments produce bit-identical results; the property is extended to include shape in the arbitrary inputs |
-| Range after shape pass | `src/terrain/generate.test.ts` | For arbitrary seeds, presets and shape values, every output value is finite and in [0, 1] after the shape pass |
-| Roughness neutral is a no-op | `src/terrain/generate.test.ts` | `generateBase(s, p, DEFAULT_SHAPE)` equals `generateBase(s, p)` value for value (backwards compatibility) |
-| Erosion zero is a no-op | `src/terrain/shape.test.ts` | `applyShape(h, { ...DEFAULT_SHAPE, erosion: 0 }, seed)` leaves every texel unchanged |
-| Terracing zero is a no-op | `src/terrain/shape.test.ts` | `applyShape(h, { ...DEFAULT_SHAPE, terraces: 0 }, seed)` leaves every texel unchanged |
-| Terracing strength zero is a no-op | `src/terrain/shape.test.ts` | `applyShape(h, { terraces: 6, terraceStrength: 0, ... }, seed)` leaves every texel unchanged |
-| Shape pass values in [0, 1] | `src/terrain/shape.test.ts` | For arbitrary heightmaps in [0, 1] and arbitrary `TerrainShapeState` within range, `applyShape` leaves every value in [0, 1] (fast-check property) |
-| Timing budget | `src/terrain/generate.test.ts` | `generateBase` with all shape controls at maximum completes under 50 ms (logs fastest of 7 runs; fails past 100 ms with 2× margin) |
-| Shape in normalize | `src/scene/validate.test.ts` | `normalizeScene` fills missing `shape` with `DEFAULT_SHAPE`; clamps and snaps out-of-range values; is idempotent; never throws on any input including `null`, garbage, and an object with no `shape` key |
-| **P1 extended** (link round-trip with shape) | `src/scene/serialize.test.ts` | A scene with non-default `terrain.shape` survives `encodeScene` / `decodeScene` exactly; a scene encoded without a `shape` field (old link) decodes to `DEFAULT_SHAPE` |
-| Old link compatibility | `src/scene/serialize.test.ts` | Decoding the existing `GOLDEN_PAYLOAD` still returns a scene with `terrain.shape === DEFAULT_SHAPE` |
-| TerrainSync rebuild on shape change | `src/app/sculptSync.test.ts` | `TerrainSync.sync` rebuilds when only `terrain.shape` changes; does not rebuild when `shape` is unchanged and only strokes are appended |
+| P6 pinned terrain | `src/terrain/generate.test.ts` | FNV-1a checksum of the little-endian bytes of `generateBase(s, p)` for every preset at seeds 1234 and 918273645 equals the value captured before any change (task 1); after task 3 the same holds for `generateBase(s, p, DEFAULT_SHAPE)` |
+| P2 extended | `src/terrain/generate.test.ts` | same seed, preset and any on-grid shape give bit-identical maps (`numRuns: 8`) |
+| Range, relief and border with shape | `src/terrain/generate.test.ts` | the existing range/relief and border properties, rerun with an arbitrary on-grid shape (`numRuns: 8` each); the relief check takes Requirement 7.5's shaped Dunes bound (0 < highest ≤ relief) |
+| Shape timing | `src/terrain/generate.test.ts` | logs `finishBase` and `generateBase` at every maximum per preset (fastest of 7); fails past 60 ms and 150 ms |
+| P6 neutral no-op | `src/terrain/shape.test.ts` | `applyShape` on any 64² field in [0, 1] with any neutral shape leaves it bit-identical |
+| P6 range | `src/terrain/shape.test.ts` | `applyShape` on any 64² field in [0, 1] with any in-range shape gives finite values in [0, 1] |
+| Determinism | `src/terrain/shape.test.ts` | two `applyShape` runs on copies of one field give identical output |
+| Roughness character | `src/terrain/shape.test.ts` | detail lower at 0.5 and higher at 1.5 than at 1; landform shift at most 0.1 × relief (R1.3, R1.4) |
+| Terrace character | `src/terrain/shape.test.ts` | mean shift and flooding bounds at seeds 1234 and 7; Dunes at 6 steps has at least 4 treads (R2.7, R2.8) |
+| Erosion character (task 10) | `src/terrain/shape.test.ts` | no-op at 0; carving thresholds at 1 (R3.4); monotone mean change in 0.1 steps (R3.5) |
+| Cache follows shape | `src/terrain/heightfield.test.ts` | after a cached build, `buildHeightmap` with only the shape changed equals `generateBase(seed, preset, shape)` plus strokes |
+| Sync follows shape | `src/app/sculptSync.test.ts` | `TerrainSync.sync` rebuilds on a shape-only change and `heights` equals `buildHeightmap(next)`; `onlyShapeChanged` cases |
+| App rules | `src/app/appLogic.test.ts` | `withTerrainPreset` resets the shape for every preset; `withRandomSeed` keeps it and clears strokes; `withShape` snaps, clamps and returns the same scene for no change; `thumbKey` differs by shape |
+| Gallery still key | `src/app/gallery.test.ts` (if the gallery shipped) | `stillKey` differs when only the sample's shape differs |
+| Normalization | `src/scene/validate.test.ts` | missing, partial, out-of-range, NaN and `-0` shapes; terraces 6.6 → 7; idempotent; plus the shared properties via `scene.arb.ts` |
+| P1 and old links | `src/scene/serialize.test.ts` | `PRE_ATMOSPHERE_PAYLOADS` (with `GOLDEN_PAYLOAD`) still encodes byte for byte; the shape is left out whatever the atmosphere holds; a shaped default scene round-trips in at most 128 characters; P1 via `arbScene` |
+| Formatters | `src/ui/domeMath.test.ts` | `formatMultiplier` and `formatCount` (where the other formatter tests already live) |
+| Real GPU | `scripts/e2e.mjs` | shape drag then one Undo restores `heights()`; a shaped link reopens with the same `heights()`; a preset pick resets the shape and equals the unshaped preset; Randomize keeps the shape; a tool key shows the Brush page; preview frame rate while dragging; layout probes with the Shape page open, labels clear of their readouts (TS-11) |
+| Look | `npm run smoke` | `render-test.html#preset=mesa&terraces=6`, `#preset=peaks&rough=2`, `#preset=canyon&erosion=1` and the app with the Shape page open, each screenshot opened and looked at |
 
 ## Correctness Properties
 
-### Property 1: P2 extended — determinism with shape
+### P1 (extended): a scene saved to a link and loaded back is the same scene
 
-For all valid seeds (uint32), preset ids and `TerrainShapeState` values within their allowed ranges, two calls to `generateBase(seed, preset, shape)` return `Float32Array` values that are equal element for element.
+For every scene from `arbScene`, now including shapes, `decodeScene(encodeScene(s))` deep-equals `s`; a scene whose shape equals `DEFAULT_SHAPE` encodes to the same bytes as before this feature.
 
-**Validates: Requirements 5.1, 5.2, 5.3**
+**Validates: Requirements 8.2, 8.3, 8.4.** Verified by `src/scene/serialize.test.ts` (existing P1 tests over the extended arbitraries) and the pre-feature payload table.
 
-Verified by: `src/terrain/generate.test.ts` (fast-check property test, extends the existing P2 test to include shape in the arbitrary inputs).
+### P2 (extended): the same seed, preset and shape always produce the same heightmap
 
-### Property 2: Shape-pass output range
+For all uint32 seeds, preset ids and on-grid shapes, two calls of `generateBase(seed, preset, shape)` return element-for-element identical arrays, using only exactly-rounded operations.
 
-For all valid seeds, preset ids and `TerrainShapeState` values, every element of the `Float32Array` returned by `generateBase` is a finite number in [0, 1].
+**Validates: Requirements 7.1, 7.2.** Verified by `src/terrain/generate.test.ts`.
 
-**Validates: Requirements 1.4, 2.4, 3.7**
+### P6 (new): the shape pass is a no-op at neutral and keeps heights in [0, 1]
 
-Verified by: `src/terrain/generate.test.ts` and `src/terrain/shape.test.ts`.
+For every field in [0, 1] and every neutral shape, `applyShape` leaves the field bit-identical, and `generateBase` matches the checksums pinned before this feature; for every in-range shape the output is finite and in [0, 1], with the border and relief guarantees of Requirement 7.5 intact.
 
-### Property 3: Roughness neutral is a no-op
+**Validates: Requirements 1.2, 2.4, 3.2, 7.3, 7.4, 7.5.** Verified by `src/terrain/shape.test.ts` and `src/terrain/generate.test.ts`. Registered in tech.md's property table by the docs task (cross-spec X19 numbering: P5 objects, P6 shape, P7 samples).
 
-For all valid seeds and preset ids, `generateBase(seed, preset, DEFAULT_SHAPE)` returns a `Float32Array` whose elements are equal, one for one, to those returned by `generateBase(seed, preset)` (the pre-feature signature). This is the backwards-compatibility guarantee.
+## Interactions with the other parity specs
 
-**Validates: Requirements 1.2, 6.2**
+- **Atmosphere** (implemented first; being built while this spec was revised): this spec reuses its `linkJson` omission (restructured so each block is dropped on its own), its scene-arbitrary pattern in `scene.arb.ts`, its `PRE_ATMOSPHERE_PAYLOADS` table, its `render-test` hash pattern, its `PagedSlab` control, and its patch-and-coalesce-key pattern for slider actions (`onAtmosphere`, `atmosphereKey`). It adds no shader code, so it changes none of the atmosphere's frame-time or compile-time numbers. The atmosphere's e2e work (its task 6.1, started at 01:11 on Nov 29) adds `rackPageChecks` (five sizes, a table of page switches and the controls each must show) and the `sliderKey` and `sliderClick` helpers; this spec's layout and shape checks extend and reuse them.
+- **Objects**: the objects shader reads each object's base height from the heightmap texture, so a shape rebuild, which reaches the renderer through `setHeightmap` like every other rebuild, re-seats objects with no extra code (X8; objects R10.3). Objects puts its "Land | Objects" switch in the Terrain slab's head and shows the Terrain and Sculpt slabs on the Land page, so the "Brush | Shape" switch in the Sculpt slab's head never competes with it; the Shape page exists on the Land page only, and the e2e shape probes run there. Both specs send a tool key back to the page with the tools (Land, then Brush). Objects' `withRandomSeed` behaviour matches: Randomize keeps objects and shape.
+- **Sample gallery**: samples are overrides on `DEFAULT_SCENE` built through `normalizeScene`, so they inherit `DEFAULT_SHAPE` and need no change; their stills follow the shape through `buildHeightmap`, are keyed by `stillKey` (id and shape), and are built in idle time, never on the first paint. Its `remember: false` option keeps working with both memos (see §Caches). Opening a sample replaces the shape with the sample's. Task 11 refreshes one or two samples to show Terraces (and Erosion if it shipped).
 
-Verified by: `src/terrain/generate.test.ts`.
+## Review response
 
-### Property 4: Erosion zero is a no-op
+Findings from `docs/reviews/spec-review/terrain-shaping.md`:
 
-For all heightmaps in [0, 1] and any `TerrainShapeState` with `erosion = 0`, `applyShape` leaves every element unchanged.
+- **TS-01** Addressed through decision 2 rather than the suggested optional field: `shape` is required and in `DEFAULT_SCENE`, and `linkJson` leaves a default shape out, so the default link stays 51 characters, `GOLDEN_PAYLOAD` and the pre-atmosphere payloads stay byte-identical, and task 2.1 updates every literal and test that the new key touches.
+- **TS-02** Addressed: two-level memo in `heightfield.ts` (unshaped by seed and preset, shaped by seed, preset and shape); the shape check folded into `TerrainSync.sync`'s first condition; tests assert the rebuilt heights, not just the boolean.
+- **TS-03** Addressed: the Shape page shares the Sculpt slab through the atmosphere's `PagedSlab` (the Terrain slab measured too short at 1093 x 551); per-tier height budget measured; the half-width pair measured too (no icons, compact readouts, "Flatten" label) and the real switch measured in the Sculpt head (120 px, fits at 1093 x 551 with 7 px to spare); Flatten disabled, not hidden; fixed slab height; e2e probes at the five sizes of the atmosphere's `rackPageChecks` and 1440 x 900, plus the 700 x 900 reach list, where both pages show; phone viewer stated. The suggested `prefs.ts` memory of the open page is declined: every visit opens on Brush so the core flow comes first.
+- **TS-04** Addressed: `updateScene((s) => withShape(s, patch), { coalesceKey: shapeCoalesceKey(patch) })` with the default history, committed by the existing `onSliderCommit`; no `history: 'skip'`, no `onShapeCommit` action; e2e checks one Undo restores `heights()`.
+- **TS-05** Addressed: no 150 ms debounce; the engine defers shape-only changes to one rebuild per animation frame and flushes before render, sculpt and `heights()`; R5.2 reworded. The suggested "rebuild on commit above 25 ms" fallback is declined: the measured erosion pass is 14 to 22 ms, and the named fallback if the drag misses 20 fps keeps the live preview.
+- **TS-06** Addressed: invented numbers removed; every figure measured on the CPU with the base included (twice, Nov 28 and Nov 29); separate budgets for the shape pass (30 ms) and the full generation (80 ms, fails past 150 ms), plus an in-browser `heightmapMs`; phone cost stated.
+- **TS-07** Addressed: roughness rescales the field's own detail around a box blur; neutral skipped; relief restored after the border, so summits never clip and Dunes stays low; `SHAPE_ROUGHNESS_CHANNEL` dropped; detail and landform tests with measured numbers.
+- **TS-08** Addressed: the shape pass runs before the border fade, so the mask zeroes the border whatever the shape does; the border property reruns with arbitrary shapes (measured: rings always 0, outer 4% at most 0.290). The suggested per-pass mask blend is declined: prototyped, it raised the outer 4% to 0.414, because the border kept its unshaped height while the interior peak dropped.
+- **TS-09** Addressed: one concrete algorithm (priority-flood drainage plus implicit stream-power incision) with named constants, work arrays, an order-independent heap and the softening step spelled out; no scan bias; carving and monotonicity tests; the droplet method was prototyped and rejected with measurements; conservation is not tested because stream power removes material by design.
+- **TS-10** Addressed: `terraceStrength` defaults to 1; terraces cut relative to the relief and centred on the bands; one helper name, `terraceValue`; riser 0.45 named. The suggested 10-point flooding bound is relaxed to 20 points, because measurement shows a tread can land just under the default water level (worst 16.9 points).
+- **TS-11** Addressed: task 8.1 (and 10.3 for Erosion) extends `scripts/e2e.mjs` with undo, link, preset reset, Randomize, tool key, frame-rate and layout checks, with the listed testids; the docs task updates the e2e count.
+- **TS-12** Addressed: thumbnails no longer follow the current shape (old R4.5 deleted); tiles show what a pick produces (`DEFAULT_SHAPE`); both thumbnail caches are nevertheless keyed with the shape (`thumbKey`, `stillKey`), so an image made for one shape is never shown for another; tile hint updated.
+- **TS-13** Addressed: R6.2 keeps the shape on Randomize (`withRandomSeed`), with the hint text; the required type makes every literal that would drop the shape a compile error; tests in `appLogic.test.ts`.
+- **TS-14** Addressed: task 1 pins FNV-1a checksums of today's `generateBase` before `generate.ts` changes (re-verified on Nov 29 against the current code); P6 points at them.
+- **TS-15** Addressed: the UI-lab mocks change in the same task as the types; `onSliderCommit` reused; hint and format copy given for every slider and tab; `terrain.shape` in the `terrainModel` dependencies; typecheck named as a check.
+- **TS-16** Addressed: task 2.2 extends `arbRawScene`, `plausibleRawScene` and `sceneProblems`; no ad-hoc round-trip property.
+- **TS-17** Addressed: `terraces` uses `noNegZero(clamp(Math.round(...)))` with a `DEFAULT_SHAPE` fallback; `STRENGTH_STEPS` reused; a `-0` example test.
+- **TS-18** Addressed: waves are sequential where files or types are shared; Roughness and Terraces ship end to end (model, pass, caches, engine, UI, e2e, docs) before Erosion, which is the last task with its own cut line.
+- **TS-19** Addressed: retitled "Requirements: Terrain shaping" with a self-contained first paragraph; the docs task updates architecture.md, tech.md and structure.md and runs `readme-features.mjs`; no fixed test-file count; the bundle note replaced by measured link lengths.
+- **TS-20** Addressed: `numRuns: 8` on the full-size shaped properties, 64 × 64 maps through `applyShape`'s size parameter, the timing test's cost stated, and the suite time logged.
 
-**Validates: Requirements 2.2**
+Cross-spec findings from `docs/reviews/spec-review/cross-spec.md` that name this spec:
 
-Verified by: `src/terrain/shape.test.ts`.
-
-### Property 5: Terracing off is a no-op
-
-For all heightmaps in [0, 1] and any `TerrainShapeState` with `terraces = 0` or `terraceStrength = 0`, `applyShape` leaves every element unchanged.
-
-**Validates: Requirements 3.1, 3.3**
-
-Verified by: `src/terrain/shape.test.ts`.
-
-### Property 6: P1 extended — shape round-trip
-
-For all normalized scenes with arbitrary `terrain.shape` values in their allowed ranges, `decodeScene(encodeScene(scene)).terrain.shape` deep-equals `scene.terrain.shape`.
-
-**Validates: Requirements 6.1**
-
-Verified by: `src/scene/serialize.test.ts`.
-
-### Property 7: normalizeScene idempotence with shape
-
-For all inputs, `normalizeScene(normalizeScene(x)).terrain.shape` deep-equals `normalizeScene(x).terrain.shape`. Normalization is idempotent: running it twice gives the same result as running it once.
-
-**Validates: Requirements 6.3, 6.4**
-
-Verified by: `src/scene/validate.test.ts`.
+- **X2** Addressed: `shape` is a required field, present in `DEFAULT_SCENE`, filled by `normalizeScene`; task 2.1 lists every literal to update (App.tsx `onRandomize`, `presetViews.ts`, `renderTest.ts`, the test files).
+- **X3** Addressed: the default shape is left out of links by `linkJson`, restructured so each block is omitted independently; the `GOLDEN_SCENE` literal gains the default shape, `GOLDEN_PAYLOAD` never changes; the link-length tests stay.
+- **X5** Addressed: the shared `PagedSlab` control, measured per-tier height and width budgets at six desktop sizes, and the same six in the e2e probe (the atmosphere's `rackPageChecks` extended); the shape controls go to the Sculpt slab as X5 proposed.
+- **X6** Addressed for this spec's part: the shape pass changes no shader; `render-test` gains the `rough`, `erosion`, `terraces` and `tstr` keys so the stacked worst-case bench can include erosion at maximum, and tasks 4.4 and 10.2 measure `#bench` on a fully shaped terrain against 33 ms.
+- **X8** Addressed: a shape rebuild calls `setHeightmap` like any other rebuild, and the objects design seats objects from the heightmap texture, so objects re-seat in the same frame; the 150 ms debounce that caused the drift is gone.
+- **X9** Addressed: the base memo keys on shape (`heightfield.ts`, two memos); the preset-tile cache keys on shape (`thumbKey`); the gallery's stills come from the shape-aware `buildHeightmap` and their cache keys on sample id and shape (`stillKey`).
+- **X10** Addressed: iterative erosion replaced by one measured flood-and-incise pass; budgets restated with the base included; old R4.5 dropped. The suggested analytic `erodedFbm` layer is declined: it adds noise that ignores the terrain's own drainage, while the measured flood pass fits the budget.
+- **X11** Addressed: task 2.2 extends `scene.arb.ts` (wild and plausible shapes, `sceneProblems` keys and grids).
+- **X12** Addressed: exact `ui/types.ts` changes (`TerrainModel.shape`, `ShapePatch`, `onShape(patch)`, as X12 suggested and as the atmosphere's `onAtmosphere(patch)` already does), `onSliderCommit` reused, UI-lab mocks in the same task.
+- **X13** Addressed: `render-test.html` keys `rough`, `erosion`, `terraces`, `tstr` and exact smoke and bench URLs in the tasks.
+- **X14** Addressed: task 11 refreshes one or two gallery samples to show the shape, if the gallery shipped, and re-measures their render time.
+- **X16** Addressed: tasks.md opens with the order and cut lines (last spec, first cut; Erosion cut on its own); the docs task adds this feature's row to product.md's scope table if no earlier spec has.
+- **X19** Addressed: global id P6 for the shape invariants, registered in tech.md by the docs task; local "Property N" labels removed; "every test file" instead of a count; `src/terrain/shape.ts` is already covered by the property-tests hook's `src/terrain` matcher.
+- **X20** Addressed: the H1 is "Requirements: Terrain shaping"; the generator already lists specs with no ticked task as planned.
+- **X21** Addressed: preset pick resets the shape, Randomize keeps it, a sample replaces everything; the preset and Randomize rules live in `presetViews.ts` and are tested in `appLogic.test.ts`, the sample rule is the gallery's `withSample`.
