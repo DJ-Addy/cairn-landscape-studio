@@ -123,17 +123,17 @@ Spec: [requirements](.kiro/specs/app-shell/requirements.md) · [design](.kiro/sp
 
 ### atmosphere
 
-The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a procedural cloud deck with coverage and altitude knobs, and low-lying ground fog that pools in valleys and over water. Both effects are driven by the same fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (which today exists only as fixed per-preset data with no user controls) and adds ground fog as a companion effect.
+The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a user-controllable cloud deck and low-lying ground fog that pools in valleys. Both effects run in the same shared fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (which today exists as fixed per-preset data with no user controls) and adds ground fog as a companion effect.
 
 - Cloud deck controls
 - Ground fog controls
-- Atmosphere section in the Sky & Light panel
+- Atmosphere controls in the Sky & Light panel
 - Sky presets suggest atmosphere values
 - Scene model extension and normalization
 - Shader integration within GPU budget
 - Atmosphere state travels with the scene
 
-Spec: [requirements](.kiro/specs/atmosphere/requirements.md)
+Spec: [requirements](.kiro/specs/atmosphere/requirements.md) · [design](.kiro/specs/atmosphere/design.md) · [tasks](.kiro/specs/atmosphere/tasks.md)
 
 ### Primitive objects
 
@@ -148,7 +148,7 @@ Primitive objects place geometric shapes directly in the landscape and render th
 - Objects panel layout
 - Objects travel with the scene
 
-Spec: [requirements](.kiro/specs/objects/requirements.md)
+Spec: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/specs/objects/design.md) · [tasks](.kiro/specs/objects/tasks.md)
 
 ### Sample gallery
 
@@ -174,7 +174,7 @@ The terrain shaping controls let users tune the character of a generated landsca
 - Same seed, preset and shape give the same heightmap (P2 extended)
 - Shape state travels with the scene (P1 extended)
 
-Spec: [requirements](.kiro/specs/terrain-shaping/requirements.md)
+Spec: [requirements](.kiro/specs/terrain-shaping/requirements.md) · [design](.kiro/specs/terrain-shaping/design.md) · [tasks](.kiro/specs/terrain-shaping/tasks.md)
 <!-- features:end -->
 
 ## Controls

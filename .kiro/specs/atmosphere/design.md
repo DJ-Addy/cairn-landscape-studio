@@ -2,41 +2,46 @@
 
 ## Overview
 
-The Atmosphere feature is data plus two pairs of controls. `src/sky/presets.ts` gains suggested `AtmosphereState` values on each `SkyPresetDef`; `src/scene/types.ts` gains an `atmosphere` sub-object on `SkyState`; and `src/render/uniforms.ts` turns the new fields into two new uniforms — `uClouds` and `uFogAtm` — that the existing shared fragment shader reads to modulate the cloud deck coverage and add height-based ground fog. The UI adds a four-slider Atmosphere section to the Sky & Light panel; each slider writes through `updateScene` → scene store → `CairnRenderer.setScene` → shader uniforms, exactly as the existing haze slider does.
+The Atmosphere feature adds two pairs of user controls to the Sky & Light panel: a Clouds slider and a Cloud height slider (which modulate the existing preset cloud deck on the CPU), and a Fog slider and a Fog height slider (which add a new analytic height-fog integral to the shared fragment shader). The only new GLSL is the `groundFog(ro, rd, t)` function in `sky.glsl`; the cloud controls require no shader change at all.
+
+The scene model gains an optional `atmosphere` field on `SkyState`. When all four values equal `DEFAULT_ATMOSPHERE`, the key is omitted from the encoded payload so existing links are unaffected. At the neutral default every existing scene renders exactly as today.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-  AC["Atmosphere sliders<br/>(Coverage, Altitude,<br/>Fog Density, Fog Height)<br/>src/ui/SkyPanel.tsx"] -- "onAtmosphere(a)" --> APP["src/app"]
+  AC["Atmosphere sliders<br/>(Clouds, Cloud height,<br/>Fog, Fog height)<br/>src/ui/SkyPanel.tsx Air tab"] -- "onAtmosphere(patch)" --> APP["src/app"]
   SP["Sky preset tiles<br/>(src/ui)"] -- "onSkyPreset(id)" --> APP
-  APP -- "updateScene(..., coalesceKey)" --> STORE["Scene store<br/>sky.atmosphere: AtmosphereState"]
+  APP -- "withSkyPreset / withAtmosphere\n→ updateScene" --> STORE["Scene store<br/>sky.atmosphere?: AtmosphereState"]
   STORE --> R["CairnRenderer.setScene"]
-  PRESETS["SKY_PRESETS<br/>src/sky/presets.ts"] --> R
+  PRESETS["SKY_PRESETS\nsrc/sky/presets.ts"] --> R
   R -- "buildSceneUniforms" --> U["src/render/uniforms.ts"]
-  U -- "uClouds: vec4\nuFogAtm: vec3" --> SHADER["Fragment shader\nsky.glsl / shade.glsl"]
+  U -- "uCloud: vec4 (modified)\nuGroundFog: vec2 (new)" --> SHADER["Fragment shader\nsky.glsl"]
 ```
 
-Picking a sky preset calls `updateScene` once, writing `sky.preset`, `sky.sun`, `sky.haze` and `sky.atmosphere` together as one undo step, exactly as the existing preset path does for `sun` and `haze`.
+Picking a sky preset calls `updateScene` once via `withSkyPreset`, writing `sky.preset`, `sky.sun`, `sky.haze` and `sky.atmosphere` together as one undo step.
 
 ## Components and Interfaces
 
 ### Scene model
 
-`src/scene/types.ts` gains a new `AtmosphereState` interface and a new `atmosphere` field on `SkyState`:
+**`src/scene/types.ts`** gains a new `AtmosphereState` interface and an optional `atmosphere` field on `SkyState`:
 
 ```ts
 export interface AtmosphereState {
   clouds: {
-    /** Fraction of the sky covered by the cloud deck, in [CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX]. */
+    /** User coverage slider in [CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX].
+     *  0 = no clouds, 0.5 = preset's own deck, 1 = fully overcast. */
     coverage: number;
-    /** Cloud deck base height in heightmap units, in [CLOUD_ALTITUDE_MIN, CLOUD_ALTITUDE_MAX]. */
+    /** Apparent cloud deck height in [CLOUD_ALTITUDE_MIN, CLOUD_ALTITUDE_MAX].
+     *  Maps on the CPU to the uCloud.z projection scale. */
     altitude: number;
   };
   fog: {
-    /** Ground fog opacity, in [FOG_DENSITY_MIN, FOG_DENSITY_MAX]. */
+    /** Ground fog opacity in [FOG_DENSITY_MIN, FOG_DENSITY_MAX]. */
     density: number;
-    /** World height up to which fog is concentrated, in heightmap units, in [FOG_HEIGHT_MIN, FOG_HEIGHT_MAX]. */
+    /** World height up to which fog is concentrated, in heightmap units,
+     *  in [FOG_HEIGHT_MIN, FOG_HEIGHT_MAX]. */
     height: number;
   };
 }
@@ -46,15 +51,24 @@ export interface SkyState {
   preset: SkyPresetId;
   sun: SunState;
   haze: number;
-  atmosphere: AtmosphereState;
+  atmosphere?: AtmosphereState; // omitted when equal to DEFAULT_ATMOSPHERE
 }
 ```
 
-`src/scene/defaults.ts` sets the default atmosphere to `{ clouds: { coverage: 0, altitude: 0.5 }, fog: { density: 0, height: 0.3 } }`, matching the `clear` preset's suggested values so `DEFAULT_SCENE` is unchanged in visual output.
+**`src/scene/defaults.ts`** exports a new constant (not on `DEFAULT_SCENE` itself — the field is omitted at defaults):
+
+```ts
+export const DEFAULT_ATMOSPHERE: AtmosphereState = {
+  clouds: { coverage: 0.5, altitude: 0.5 },
+  fog:    { density: 0,   height: 0.3   },
+};
+```
+
+`DEFAULT_SCENE.sky` has no `atmosphere` key (the key is omitted when at defaults, so scene keys remain `'camera,material,sky,terrain,v,water'` and the GOLDEN_PAYLOAD is unchanged).
 
 ### Constants
 
-`src/scene/constants.ts` gains eight new range constants:
+**`src/scene/constants.ts`** gains eight new range constants:
 
 ```ts
 export const CLOUD_COVERAGE_MIN = 0;
@@ -67,35 +81,59 @@ export const FOG_HEIGHT_MIN = 0;
 export const FOG_HEIGHT_MAX = 1;
 ```
 
-All four fields use `UNIT_STEPS = 1000` (0.001 precision) in `normalizeScene`, matching haze and water level.
+All four atmosphere fields use `UNIT_STEPS = 1000` (0.001 precision) in `normalizeScene`, matching haze and water level.
 
 ### `normalizeScene` extension
 
-`src/scene/validate.ts` extends `normalizeSky` to read the `atmosphere` sub-object using the same `gridNumber` helper used for haze. The new block, inside `normalizeSky`, reads:
+**`src/scene/validate.ts`** extends `normalizeSky` using the same `gridNumber` helper used for haze. The canonical-optional contract is:
+
+- When `sky.atmosphere` is absent or all four values equal `DEFAULT_ATMOSPHERE`, `normalizeSky` **omits** the `atmosphere` key from the returned object.
+- When any value is non-default (after clamping and snapping), `normalizeSky` **includes** all four sub-fields.
 
 ```ts
+// Inside normalizeSky, after the existing sun/haze lines:
 const atm = recordOrEmpty(s.atmosphere);
 const clouds = recordOrEmpty(atm.clouds);
 const fog = recordOrEmpty(atm.fog);
-const da = DEFAULT_SCENE.sky.atmosphere;
+const da = DEFAULT_ATMOSPHERE;
 
-atmosphere: {
-  clouds: {
-    coverage: gridNumber(clouds.coverage, da.clouds.coverage, CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX, UNIT_STEPS),
-    altitude:  gridNumber(clouds.altitude,  da.clouds.altitude,  CLOUD_ALTITUDE_MIN,  CLOUD_ALTITUDE_MAX,  UNIT_STEPS),
-  },
-  fog: {
-    density: gridNumber(fog.density, da.fog.density, FOG_DENSITY_MIN, FOG_DENSITY_MAX, UNIT_STEPS),
-    height:  gridNumber(fog.height,  da.fog.height,  FOG_HEIGHT_MIN,  FOG_HEIGHT_MAX,  UNIT_STEPS),
-  },
-},
+const coverage = gridNumber(clouds.coverage, da.clouds.coverage, CLOUD_COVERAGE_MIN, CLOUD_COVERAGE_MAX, UNIT_STEPS);
+const altitude  = gridNumber(clouds.altitude,  da.clouds.altitude,  CLOUD_ALTITUDE_MIN,  CLOUD_ALTITUDE_MAX,  UNIT_STEPS);
+const density   = gridNumber(fog.density,  da.fog.density,  FOG_DENSITY_MIN,  FOG_DENSITY_MAX,  UNIT_STEPS);
+const height    = gridNumber(fog.height,   da.fog.height,   FOG_HEIGHT_MIN,   FOG_HEIGHT_MAX,   UNIT_STEPS);
+
+const isDefault =
+  coverage === da.clouds.coverage &&
+  altitude  === da.clouds.altitude &&
+  density   === da.fog.density &&
+  height    === da.fog.height;
+
+const atmosphere = isDefault
+  ? undefined
+  : { clouds: { coverage, altitude }, fog: { density, height } };
+
+// Return:
+return {
+  preset: ...,
+  sun: ...,
+  haze: ...,
+  ...(atmosphere !== undefined && { atmosphere }),
+};
 ```
 
-Default fill values when a sub-field is absent or non-finite: `coverage=0`, `altitude=0.5`, `density=0`, `height=0.3`.
+Default fill values when a sub-field is absent or non-finite: `coverage=0.5`, `altitude=0.5`, `density=0`, `height=0.3`.
+
+### `encodeScene` / `decodeScene` behaviour
+
+`encodeScene` in `src/scene/serialize.ts` serializes the scene to JSON, then deflates and encodes it. Because `atmosphere` is omitted at defaults, `encodeScene(DEFAULT_SCENE)` produces the same 51-character string as before this feature. `GOLDEN_PAYLOAD` in `serialize.test.ts` is unchanged.
+
+For scenes with non-default atmosphere, the `atmosphere` key appears inside `sky` in the JSON. `decodeScene` reads it; `normalizeScene` fills or clamps it. No change to `LINK_DICTIONARY`.
+
+**`src/app/urlSync.ts`** requires no change: `atmosphere` is a sub-field of `sky`, which is already serialized.
 
 ### Sky preset extension
 
-`src/sky/presets.ts` widens `SkyPresetDef.suggested` so it carries an `atmosphere` field alongside `sun` and `haze`:
+**`src/sky/presets.ts`** widens `SkyPresetDef.suggested` to carry an `atmosphere` field:
 
 ```ts
 suggested: {
@@ -108,74 +146,104 @@ suggested: {
 Concrete suggested values for each preset:
 
 | Preset | coverage | altitude | density | height | Rationale |
-| --- | --- | --- | --- | --- | --- |
-| `clear` | 0 | 0.5 | 0 | 0.3 | Clear day — no clouds, no fog |
-| `dusk` | 0.3 | 0.4 | 0.2 | 0.25 | Scattered clouds low on the horizon; light valley mist |
-| `storm` | 0.9 | 0.3 | 0.4 | 0.35 | Near-total overcast; heavy ground fog fills valleys |
-| `bloodMoon` | 0.15 | 0.6 | 0 | 0.3 | Thin high cloud; no fog (the night air is still) |
+|--------|----------|----------|---------|--------|-----------|
+| `clear` | 0.5 | 0.5 | 0 | 0.3 | Neutral — the preset's own drifting cloud deck, no fog |
+| `dusk` | 0.5 | 0.4 | 0.2 | 0.25 | Neutral cloud deck; light valley mist |
+| `storm` | 0.9 | 0.3 | 0.4 | 0.35 | Near-total overcast; moderate valley fog |
+| `bloodMoon` | 0.3 | 0.6 | 0 | 0.3 | Thin high cloud; no fog (the night air is still) |
 
-When the user picks a preset, `src/app/skySun.ts` (the same path that already applies `sun` and `haze`) writes `sky.atmosphere` from `preset.suggested.atmosphere` in the same `updateScene` call, keeping the undo step atomic.
-
-After a preset is applied the user may move any slider freely without leaving the preset id, which is not changed by slider adjustments.
+Note: `clear` coverage=0.5 is the neutral value and reproduces today's cloud deck unchanged.
 
 ### Shader uniforms
 
-`src/render/uniforms.ts` adds two new uniforms to `SceneUniforms` and to `buildSceneUniforms`:
+**No new GLSL for cloud deck.** The CPU in `buildSceneUniforms` computes the effective cloud cover and scale from `sky.atmosphere` (falling back to `DEFAULT_ATMOSPHERE` when the field is absent) and writes them into the existing `cloud[0]` and `cloud[2]` slots of the `uCloud` vec4.
 
-**`uClouds: [number, number, number, number]` (vec4)**
-- `x` = `sky.atmosphere.clouds.coverage` (0–1, passed through directly)
-- `y` = `sky.atmosphere.clouds.altitude × HEIGHT_SCALE` (heightmap units → world y)
-- `z`, `w` = 0 (reserved)
+**Coverage mapping** (0 = no clouds, 0.5 = preset's natural deck, 1 = fully overcast):
 
-The existing `uCloud` uniform (cover, softness, scale, stretch) continues to carry the preset's fixed cloud character. `uClouds.x` acts as a user-facing multiplier on `uCloud.x` inside the shader so the preset's softness, scale and stretch still govern the cloud texture's character.
+```ts
+const a = sky.atmosphere ?? DEFAULT_ATMOSPHERE;
+const c = a.clouds.coverage;
+// Piecewise-linear: 0.5 → preset's own cover; below 0.5 scales toward 0; above scales toward 1.
+const effectiveCover = c <= 0.5
+  ? preset.clouds.cover * (c / 0.5)
+  : preset.clouds.cover + (1 - preset.clouds.cover) * ((c - 0.5) / 0.5);
+```
 
-**`uFogAtm: [number, number, number]` (vec3)**
-- `x` = `sky.atmosphere.fog.density` (0–1)
-- `y` = `sky.atmosphere.fog.height × HEIGHT_SCALE` (heightmap units → world y)
-- `z` = 0 (reserved)
+**Altitude mapping** (0.5 → scale factor 1.0, so altitude=0.5 leaves the scale unchanged):
 
-The name `uFogAtm` avoids colliding with the existing `uFog` uniform, which carries the haze density and scale height used in `hazeAmount` and `skyColor` in `sky.glsl`.
+```ts
+const alt = a.clouds.altitude;
+// mix(1.4, 0.6, alt): at alt=0.5 gives 1.0 exactly.
+const cloudScale = preset.clouds.scale * (1.4 - 0.8 * alt);
+```
 
-Both uniforms are added to the uniform name table in `applySceneUniforms` via `gl.uniform4fv(p.loc('uClouds'), u.clouds)` and `gl.uniform3fv(p.loc('uFogAtm'), u.fogAtm)`, and declared in `common.glsl` alongside the existing sky uniforms.
+The resulting `cloud` tuple written to `SceneUniforms`:
+
+```ts
+cloud: [effectiveCover, preset.clouds.softness, cloudScale, preset.clouds.stretch],
+```
+
+This means `cloud[1]` and `cloud[3]` (softness, stretch) are always taken from the preset unchanged. `cloud[0]` and `cloud[2]` vary with the sliders. When coverage=0 and altitude=0.5, `effectiveCover=0` and the existing `cloudLayer` early-exit guard (`if (uCloud.x <= 0.0) return vec4(0.0)`) fires immediately — no noise samples, identical output to no clouds.
+
+**`uGroundFog: vec2`** (new uniform, density and world-space height):
+
+```ts
+const fogAtm = a.fog;
+const groundFog: [number, number] = [
+  fogAtm.density,
+  fogAtm.height * HEIGHT_SCALE,
+];
+```
+
+`SceneUniforms` gains `groundFog: [number, number]`. `applySceneUniforms` adds `gl.uniform2fv(p.loc('uGroundFog'), u.groundFog)`. `common.glsl` gains `uniform vec2 uGroundFog;` alongside the existing sky uniforms.
+
+The uniform name `uGroundFog` avoids collision with the existing `uFog` uniform (haze density and scale height).
 
 ### Shader implementation
 
-**Cloud deck** (`src/render/shaders/sky.glsl`):
+**Cloud deck** (`src/render/shaders/sky.glsl`): No GLSL change. The existing `cloudLayer(vec3 rd)` function reads `uCloud.x` for coverage and `uCloud.z` for scale; both are now CPU-computed from the atmosphere state before the uniform is uploaded.
 
-Inside `cloudLayer`, the coverage threshold calculation currently uses `uCloud.x` directly. With the new uniform, the effective coverage used for the threshold becomes `uCloud.x × uClouds.x` (clamped to [0, 1]). When `uClouds.x` is 0, this product is 0 and the threshold condition (`uCloud.x <= 0.0` guard at the top of `cloudLayer`) exits immediately — no noise samples, no cloud colour, no alpha. The cloud deck altitude `uClouds.y` replaces the implicit constant used for the cloud plane projection: rays are projected onto a horizontal slab at world y = `uClouds.y` rather than a fixed height. The projection point is `rd.xz / (rd.y + 0.1) × uCloud.z` unchanged; only the slab height matters for the user-visible altitude. Because the altitude uniform is in world units, it integrates naturally with the existing `HEIGHT_SCALE`-based world.
+**Zero-cost guarantee at default coverage**: when `effectiveCover == 0.0`, the existing `if (uCloud.x <= 0.0) return vec4(0.0)` guard in `cloudLayer` fires immediately — no fbm calls, no colour blending, bit-for-bit identical output to the unmodified shader for the same effective cover. At the neutral default (coverage=0.5), `effectiveCover == preset.clouds.cover` and the output is identical to today.
 
-Cloud shadows on the terrain: when `uClouds.x > 0.0` and terrain is being shaded in `shade.glsl`, a cheap vertical lookup evaluates the cloud coverage at the terrain hit point's projected sky position. In the preview (`FINAL == 0`) this is a single sample with no soft shadow ray, adding negligible cost. In the final render (`FINAL == 1`), `softShadow` already runs for sunlight; the cloud shadow is a second scalar multiplier computed from one `cloudLayer` evaluation looking straight up from the hit point, blended onto the shadow term. The shadow step budget comes from `uSteps.y` and is not increased — the cloud shadow uses one of the existing bisection passes. This keeps the final render within the 20 s budget.
+**Ground fog** (`src/render/shaders/sky.glsl`):
 
-**Ground fog** (`src/render/shaders/sky.glsl` and `src/render/shaders/shade.glsl`):
+A new function `groundFog(vec3 ro, vec3 rd, float t)` computes an analytic height-fog integral along the ray segment `[0, t]`, returning a fog blend factor in [0, `FOG_MAX_OPACITY`]:
 
-A new function `groundFogAmount(worldY)` computes a height-based extinction factor: `uFogAtm.x × exp(-max(0.0, worldY - uFogAtm.y) × FOG_DECAY)`, where `FOG_DECAY` is a constant (~8.0) tuned so that at `fog.height = 0.3` and `density = 1.0` the fog fills the bottom quarter of the terrain's height range and is invisible above mid-slope. When `uFogAtm.x` is 0 the factor is 0 everywhere and the entire expression evaluates to 0 — no cost to the branch, no regression.
+```glsl
+// Named constants, defined once at the top of sky.glsl:
+const float FOG_DECAY = 30.0;        // density halves every ~0.023 world units above fog.height
+const float FOG_MAX_OPACITY = 0.85;  // fog never fully occludes the scene
 
-The fog is applied in two places:
-1. In `shade.glsl`'s `shadeGround`, after `lightSurface`, the terrain colour is blended towards `uHazeColor` by `groundFogAmount(p.y)` before `applyHaze` runs. This keeps the haze and fog as independent, additive layers.
-2. In `sky.glsl`'s `applyHaze`, the fog contribution along the ray is integrated the same way as haze but using the new density and scale height, so distant terrain seen through fog accumulates the effect correctly.
+float groundFog(vec3 ro, vec3 rd, float t) {
+  if (uGroundFog.x <= 0.0) return 0.0;
+  // Analytic integral of exp(-FOG_DECAY * max(y - fogHeight, 0)) along the ray.
+  float fogH = uGroundFog.y;
+  float startY = max(ro.y - fogH, 0.0);
+  float endY   = max(ro.y + rd.y * t - fogH, 0.0);
+  float optical;
+  if (abs(rd.y) > 1e-5) {
+    optical = abs(endY - startY) / abs(rd.y);
+  } else {
+    optical = exp(-FOG_DECAY * startY) * t;
+  }
+  optical *= uGroundFog.x * FOG_DECAY;
+  return min(1.0 - exp(-optical), FOG_MAX_OPACITY);
+}
+```
 
-**Zero-cost guarantee at default values**: both `uClouds.x == 0.0` (the cloud early-exit guard) and `uFogAtm.x == 0.0` (multiplication by zero) are tested before any noise or blending work. A scene with `coverage=0` and `density=0` — which includes all existing scenes opened from links that predate this feature, whose `atmosphere` fields are filled with defaults by `normalizeScene` — executes no new shader work and produces bit-for-bit identical output to the unmodified shader for the same scene.
+The fog is applied in **one place only**: inside `applyHaze` in `sky.glsl`, after the existing haze blend. For terrain and water rays, `t` is the ray hit distance; for sky rays (rd.y > 0), `t` is the ray distance to the top of the fog layer (`(fogH - ro.y) / rd.y` clamped to 0 when above). The underwater path skips fog (the `under` branch already short-circuits). The fog colour is `hazeColorAlong(rd)`, tinting fog with the same colour as the haze so the two effects read as the same atmosphere.
 
-### UI section
+```glsl
+vec3 applyHaze(vec3 col, vec3 ro, vec3 rd, float t) {
+  float fg = groundFog(ro, rd, t);
+  col = mix(col, hazeColorAlong(rd), fg);
+  return mix(col, hazeColorAlong(rd), hazeAmount(ro, rd, t));
+}
+```
 
-The Atmosphere controls live in a new collapsible "Atmosphere" section at the bottom of the Sky & Light panel, below the Haze slider, in `src/ui/SkyPanel.tsx` (or its equivalent component file). The section contains four sliders rendered by the existing shared slider component:
+**Zero-cost at default**: when `uGroundFog.x == 0.0` the guard at the top of `groundFog` returns 0.0 immediately — no exponential, no branch taken in `applyHaze`, identical output to today.
 
-| Label | Field written | `coalesceKey` |
-| --- | --- | --- |
-| Coverage | `sky.atmosphere.clouds.coverage` | `'atm-coverage'` |
-| Altitude | `sky.atmosphere.clouds.altitude` | `'atm-altitude'` |
-| Fog Density | `sky.atmosphere.fog.density` | `'atm-fog-density'` |
-| Fog Height | `sky.atmosphere.fog.height` | `'atm-fog-height'` |
-
-Each slider calls `endCoalesce()` on pointer up, `change` and blur, so each distinct drag is one undo step. At the 760 px height tier (the existing tightening tier from app-shell spec R2.2), the four sliders use the same compact height as the haze slider does at that tier. The phone viewer (`src/ui/useMediaQuery.ts`: coarse pointer at ≤ 940 px wide or ≤ 500 px tall) hides the Atmosphere section and includes "Coverage, Altitude, Fog Density and Fog Height" in the existing "editing needs a wider screen" notice.
-
-Each slider's tooltip includes its current value and shortcut (or "no shortcut" for sliders without one), and the value is exposed via `aria-valuenow` / `aria-valuetext` for assistive technology, following the same pattern as the haze slider.
-
-### App wiring
-
-`src/app/skySun.ts` (the existing module that handles preset application) is extended: when `withSkyPreset(id)` builds the new scene, it reads `SKY_PRESETS[id].suggested.atmosphere` and writes `sky.atmosphere` in the same `updateScene` call. No additional module is needed.
-
-`src/app/urlSync.ts` requires no change: `atmosphere` is a sub-field of `sky`, which is already serialized by `encodeScene`.
+**No cloud shadows.** Cloud shadows are not in any requirement and would require a world-space cloud lookup incompatible with `cloudLayer(vec3 rd)`. They remain out of scope.
 
 ## Data Models
 
@@ -184,18 +252,23 @@ Each slider's tooltip includes its current value and shortcut (or "no shortcut" 
 
 export interface AtmosphereState {
   clouds: { coverage: number; altitude: number };
-  fog: { density: number; height: number };
+  fog:    { density: number; height: number };
 }
 
 export interface SkyState {
   preset: SkyPresetId;
-  sun: SunState;
-  haze: number;
-  atmosphere: AtmosphereState; // new
+  sun:    SunState;
+  haze:   number;
+  atmosphere?: AtmosphereState; // omitted at DEFAULT_ATMOSPHERE
 }
 
-// src/scene/constants.ts (new additions)
+// src/scene/defaults.ts (new export alongside DEFAULT_SCENE)
+export const DEFAULT_ATMOSPHERE: AtmosphereState = {
+  clouds: { coverage: 0.5, altitude: 0.5 },
+  fog:    { density: 0,   height: 0.3   },
+};
 
+// src/scene/constants.ts (new additions)
 export const CLOUD_COVERAGE_MIN = 0;
 export const CLOUD_COVERAGE_MAX = 1;
 export const CLOUD_ALTITUDE_MIN = 0;
@@ -206,83 +279,229 @@ export const FOG_HEIGHT_MIN     = 0;
 export const FOG_HEIGHT_MAX     = 1;
 
 // src/sky/presets.ts (extended SkyPresetDef.suggested)
-
 suggested: {
-  sun: SunState;
-  haze: number;
+  sun:        SunState;
+  haze:       number;
   atmosphere: AtmosphereState;
 };
 
-// src/render/uniforms.ts (new fields in SceneUniforms)
-
-clouds: [number, number, number, number]; // uClouds: x=coverage, y=altitudeWorld, z=0, w=0
-fogAtm: [number, number, number];         // uFogAtm: x=density, y=heightWorld, z=0
+// src/render/uniforms.ts (new field in SceneUniforms)
+groundFog: [number, number]; // uGroundFog: x = density, y = height in world units
 ```
 
-Quantization: all four atmosphere fields use `UNIT_STEPS = 1000` (0.001) in `normalizeScene`, giving three decimal places of precision — matching haze and water level. This keeps links compact and normalization idempotent.
+Quantization: all four atmosphere fields use `UNIT_STEPS = 1000` (0.001) in `normalizeScene`, matching haze and water level. This keeps links compact and normalization idempotent.
+
+## UI Section
+
+The Sky & Light slab head gains a **"Sun | Air"** tab switch. The two tabs share the same slab slot as the existing dome area:
+
+- **Sun tab** (testid `sky-tab-sun`): the existing `SkyDome` + `Readout` component, unchanged.
+- **Air tab** (testid `sky-tab-air`): five sliders in order — Haze (existing, moved here from outside the tabs), Clouds, Cloud height, Fog, Fog height.
+
+The sky preset tiles row (`tiles--4`) is **always visible**, outside the tab switch, so users can change presets from either tab without switching first.
+
+| Label | testid | Field written | `coalesceKey` |
+|-------|--------|---------------|---------------|
+| Clouds | `clouds` | `sky.atmosphere.clouds.coverage` | `'atm-clouds'` |
+| Cloud height | `cloud-height` | `sky.atmosphere.clouds.altitude` | `'atm-cloud-height'` |
+| Fog | `fog` | `sky.atmosphere.fog.density` | `'atm-fog'` |
+| Fog height | `fog-height` | `sky.atmosphere.fog.height` | `'atm-fog-height'` |
+
+Each slider calls `endCoalesce()` on pointer up, `change` and blur, so each distinct drag is one undo step. Each slider uses the existing `Slider` component with `hint` and `aria-valuetext` via the component's standard props.
+
+**Layout budget**: the Air tab replaces the dome+readout (≈190 px) with five sliders (≈195 px). The total rack height at 1280×630 and 1093×551 stays within the app-shell tightening tier's budget. The e2e layout probe at five sizes verifies `rackScroll === 0` and Render is visible.
+
+**Phone viewer** (`src/ui/PhoneStudio.tsx`, coarse pointer at ≤940 px wide or ≤500 px tall): no `SkyPanel` is rendered, so the Atmosphere controls are absent. Shared links with non-default atmosphere still render correctly because the renderer reads uniforms from the scene, not from UI state.
+
+## App Wiring
+
+**`src/app/skySun.ts`** gains two new pure functions:
+
+```ts
+/** Drop atmosphere key when at defaults, keeping links minimal. */
+export function withAtmosphere(
+  sky: SkyState,
+  patch: Partial<AtmosphereState>,
+): SkyState {
+  const current = sky.atmosphere ?? DEFAULT_ATMOSPHERE;
+  const next: AtmosphereState = {
+    clouds: { ...current.clouds, ...patch.clouds },
+    fog:    { ...current.fog,    ...patch.fog    },
+  };
+  const isDefault =
+    next.clouds.coverage === DEFAULT_ATMOSPHERE.clouds.coverage &&
+    next.clouds.altitude  === DEFAULT_ATMOSPHERE.clouds.altitude &&
+    next.fog.density      === DEFAULT_ATMOSPHERE.fog.density &&
+    next.fog.height       === DEFAULT_ATMOSPHERE.fog.height;
+  return { ...sky, ...(isDefault ? {} : { atmosphere: next }) };
+}
+
+/** Applies a sky preset: sun (adjusted for current camera), haze, and suggested atmosphere. */
+export function withSkyPreset(scene: Scene, id: SkyPresetId): Scene {
+  const preset = SKY_PRESETS[id];
+  return {
+    ...scene,
+    sky: withAtmosphere(
+      {
+        ...scene.sky,
+        preset: id,
+        sun: suggestedSun(id, scene.camera),
+        haze: preset.suggested.haze,
+      },
+      preset.suggested.atmosphere,
+    ),
+  };
+}
+```
+
+**`src/app/App.tsx`** `onSkyPreset` changes from an inline object to `withSkyPreset(s, id)`.
+
+**`src/ui/types.ts`** changes:
+
+```ts
+// SkyModel gains atmosphere:
+export interface SkyModel {
+  preset: SkyPresetId;
+  presets: readonly SkyPresetOption[];
+  sun: SunState;
+  haze: number;
+  cameraYaw: number;
+  atmosphere: AtmosphereState; // new — always the resolved value (DEFAULT_ATMOSPHERE when absent)
+}
+
+// StudioActions gains onAtmosphere and onAtmosphereCommit:
+export interface StudioActions {
+  ...
+  onAtmosphere(patch: Partial<AtmosphereState>): void;
+  onAtmosphereCommit?(): void;
+  ...
+}
+```
+
+**`src/app/App.tsx`** `skyModel` memo reads `sky.atmosphere ?? DEFAULT_ATMOSPHERE`.
+
+**`src/ui/SkyPanel.tsx`** `Props` gains `onAtmosphere` and `onAtmosphereCommit`.
+
+**`src/ui/Studio.tsx`** passes `onAtmosphere` and `onAtmosphereCommit` through to `SkyPanel`.
+
+**`src/ui/lab/mockData.ts`** `mockModel()` sky gains `atmosphere: DEFAULT_ATMOSPHERE`.
+
+**`src/ui/lab/UiLab.tsx`** (or equivalent) `StudioActions` stub gains a no-op `onAtmosphere`.
+
+**`src/render/renderTest.ts`** gains hash options `cover`, `cloudh`, `fog`, `fogh` in `sceneFrom`, built via `withAtmosphere` (using `normalizeScene` to clamp). Header comment is updated.
 
 ## Correctness Properties
 
-*A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
+The properties below are spec-local invariants (not new global PRD properties P1–P4; existing P1–P4 naming is preserved).
 
-### Property 1: Normalization fills missing atmosphere fields with defaults
-
-*For any* input object whose `sky.atmosphere` field is absent, partially absent, or contains non-finite values, `normalizeScene` SHALL return a scene whose `sky.atmosphere` fields are all in their defined ranges and equal to the declared defaults where inputs were absent.
+### AtmNorm-fill
+For any input object whose `sky.atmosphere` field is absent, partially absent or contains non-finite values, `normalizeScene` returns a scene whose resolved atmosphere fields (read via `?? DEFAULT_ATMOSPHERE`) are all in their defined ranges and equal to the declared defaults where inputs were absent.
 
 **Validates: Requirements 5.2, 5.7, 7.2**
 
-### Property 2: Normalization clamps out-of-range atmosphere values
-
-*For any* input with `clouds.coverage`, `clouds.altitude`, `fog.density`, or `fog.height` outside their defined ranges, `normalizeScene` SHALL return a scene where each value is clamped to `[MIN, MAX]`.
+### AtmNorm-clamp
+For any input with `clouds.coverage`, `clouds.altitude`, `fog.density` or `fog.height` outside their defined ranges, `normalizeScene` returns a scene where each value is clamped to `[MIN, MAX]`.
 
 **Validates: Requirements 5.3, 7.2**
 
-### Property 3: Normalization is idempotent for atmosphere
+### AtmNorm-idempotent
+For any input, `normalizeScene(normalizeScene(input)).sky.atmosphere` deep-equals `normalizeScene(input).sky.atmosphere` (both undefined when at defaults).
 
-*For any* input, `normalizeScene(normalizeScene(input)).sky.atmosphere` deep-equals `normalizeScene(input).sky.atmosphere`.
+**Validates: Requirement 5.4**
 
-**Validates: Requirements 5.4**
-
-### Property 4: Link round-trip preserves non-default atmosphere values (P1 extension)
-
-*For any* normalized scene with `sky.atmosphere` values that differ from the defaults, `decodeScene(encodeScene(scene)).sky.atmosphere` deep-equals `scene.sky.atmosphere`.
+### AtmLinkRoundTrip
+For any normalized scene with `sky.atmosphere` values that differ from `DEFAULT_ATMOSPHERE`, `decodeScene(encodeScene(scene)).sky.atmosphere` deep-equals `scene.sky.atmosphere`.
 
 **Validates: Requirements 5.5, 7.1**
 
-### Property 5: Sky preset suggested atmosphere values are within defined ranges
+### AtmLinkOmitAtDefaults
+`encodeScene(DEFAULT_SCENE)` produces the same string as the pre-feature `GOLDEN_PAYLOAD` (atmosphere key absent at defaults).
 
-*For every* `SkyPresetId`, `SKY_PRESETS[id].suggested.atmosphere.clouds.coverage` is in [0, 1], `.clouds.altitude` is in [0, 1], `.fog.density` is in [0, 1], and `.fog.height` is in [0, 1].
+**Validates: Requirement 5.5, R7.3**
+
+### AtmPresetRange
+For every `SkyPresetId`, each of `SKY_PRESETS[id].suggested.atmosphere.clouds.coverage`, `.clouds.altitude`, `.fog.density` and `.fog.height` is a finite number in [0, 1].
 
 **Validates: Requirements 4.2, 4.4**
 
-### Property 6: `buildSceneUniforms` produces finite values for all atmosphere inputs
+### AtmUniformsFinite
+For any combination of `SkyPresetId`, `MaterialId`, sun azimuth in [0, 360), sun elevation in [-4, 89], haze in [0, 1], `clouds.coverage` in [0, 1], `clouds.altitude` in [0, 1], `fog.density` in [0, 1] and `fog.height` in [0, 1], every value in the object returned by `buildSceneUniforms` is a finite number.
 
-*For any* combination of `SkyPresetId`, `MaterialId`, sun azimuth in [0, 360), sun elevation in [-4, 89], haze in [0, 1], `clouds.coverage` in [0, 1], `clouds.altitude` in [0, 1], `fog.density` in [0, 1], and `fog.height` in [0, 1], every value in the object returned by `buildSceneUniforms` SHALL be a finite number.
-
-**Validates: Requirements 6.5**
+**Validates: Requirement 6.5**
 
 ## Error Handling
 
-- **Missing `atmosphere` on a loaded scene**: `normalizeScene` fills every missing sub-field with its default value (`coverage: 0`, `altitude: 0.5`, `density: 0`, `height: 0.3`), so old share links — which carry no `atmosphere` field — open with no visible clouds and no fog. The defaults equal the `clear` preset's suggested values, so the visual output for any existing link is unchanged.
-- **Out-of-range values**: `gridNumber` in `normalizeSky` clamps before snapping to the grid, so a link that somehow carries `coverage: 5` becomes `coverage: 1`.
-- **NaN / Infinity from bad inputs**: `gridNumber` checks `isFiniteNumber` before operating and returns the declared default for non-finite inputs, so hostile or corrupted payloads cannot inject NaN into the shader.
-- **NaN in GLSL**: both new shader expressions — the coverage product and the fog exponential — clamp and guard their inputs. The coverage product is `clamp(uCloud.x * uClouds.x, 0.0, 1.0)`. The fog exponential is `exp(-max(0.0, worldY - uFogAtm.y) * FOG_DECAY)`, where `max(0.0, ...)` prevents a negative exponent from growing without bound. Neither can produce NaN when uniforms are finite, which Property 6 guarantees.
-- **Zero-cost default**: when `uClouds.x == 0.0` the existing `cloudLayer` early-exit guard (`if (uCloud.x <= 0.0) return vec4(0.0)`) is extended to `if (uCloud.x * uClouds.x <= 0.0)`, preserving the guard for the common case. When `uFogAtm.x == 0.0` the entire fog contribution multiplies to 0 with no branch needed. Scenes without atmosphere controls set retain their exact current output.
-- **Performance**: the fog exponential is a single `exp` call per shaded pixel (cheap). The cloud shadow in the final render reuses an existing `cloudLayer` evaluation with no extra march steps. The preview budget is not increased. If the 30 fps budget is threatened by a future platform measurement, the fog and cloud shadow can be downgraded in the preview by existing `PREVIEW_QUALITY` / `FINAL_QUALITY` mechanisms (fewer cloud octaves, skip the cloud shadow term).
+- **Missing `atmosphere` on a loaded scene**: `normalizeScene` returns the sky object without an `atmosphere` key; every consumer reads `sky.atmosphere ?? DEFAULT_ATMOSPHERE`. All existing links open with the neutral cloud deck and no fog, identical to today.
+- **Out-of-range values**: `gridNumber` in `normalizeSky` clamps before snapping to the grid.
+- **NaN / Infinity from bad inputs**: `gridNumber` checks `isFiniteNumber` and returns the declared default for non-finite inputs.
+- **NaN in GLSL**: `groundFog` uses `max(0.0, ...)` to prevent a negative exponent, and `uGroundFog.x <= 0.0` guard prevents any work at zero density. `effectiveCover` is computed from a piecewise-linear formula with no divisions, so it cannot produce NaN when the input is in [0, 1].
+- **At the neutral default (coverage=0.5)**: `effectiveCover == preset.clouds.cover` and `cloudScale == preset.clouds.scale`. Every existing link renders exactly as today.
+- **Performance**: `groundFog` is a single guarded exponential per shaded pixel (effectively free on a modern GPU). No new cloud-related GLSL adds no cloud cost. If the fog exponential ever threatens the preview budget, `uGroundFog.x <= 0.0` already short-circuits it and the fog can be downgraded in the preview by existing `PREVIEW_QUALITY` mechanisms.
 
 ## Testing Strategy
 
 | Test | File | What it checks |
-| --- | --- | --- |
-| Normalization — missing fields filled | `src/scene/validate.test.ts` | Property 1: `normalizeScene` with absent/partial `atmosphere` returns in-range defaults for all four fields |
-| Normalization — clamping | `src/scene/validate.test.ts` | Property 2: out-of-range `coverage`, `altitude`, `density`, `height` are clamped into their ranges |
-| Normalization — idempotence | `src/scene/validate.test.ts` | Property 3: calling `normalizeScene` twice on any input gives the same `sky.atmosphere` as calling it once |
-| Normalization — never throws | `src/scene/validate.test.ts` | Property 1 / 5.7: `normalizeScene` never throws for any atmosphere input, including hostile values |
-| Preset suggested values in range | `src/sky/presets.test.ts` | Property 5: every `SkyPresetId`'s suggested atmosphere values are finite and within [0, 1] |
-| Preset suggested values normalized | `src/sky/presets.test.ts` | Property 5: `normalizeScene` applied to a scene built from each preset's suggested atmosphere is a no-op (already normalized) |
-| Link round-trip — atmosphere preserved (P1 extension) | `src/scene/serialize.test.ts` | Property 4: `decodeScene(encodeScene(scene)).sky.atmosphere` deep-equals `scene.sky.atmosphere` for scenes with non-default atmosphere values; `GOLDEN_PAYLOAD` is unaffected |
-| Uniforms finite for all atmosphere inputs | `src/render/render.test.ts` | Property 6: extend the existing `builds finite uniforms` fast-check property to also vary `clouds.coverage`, `clouds.altitude`, `fog.density`, `fog.height` across [0, 1]; all values in `buildSceneUniforms` output remain finite |
-| In the app — fog pixel change | `scripts/e2e.mjs` | Increasing `fog.density` from 0 to 0.5 on the Storm preset produces a detectable pixel-level difference in the preview canvas (Requirements 2.7, 6.2) |
-| In the app — cloud coverage pixel change | `scripts/e2e.mjs` | Increasing `clouds.coverage` from 0 to 1 produces a detectable pixel-level difference in both the preview and the rendered frame (Requirements 1.5, 6.2) |
-| In the app — layout | `scripts/e2e.mjs` | Atmosphere section is visible at 1280 × 720 and compact at 760 px height; it is hidden in the phone viewer layout (Requirements 3.2, 3.3) |
-| Smoke — preset moods | smoke test (`npm run smoke`) | Screenshot of each preset with its suggested atmosphere values; confirmed by eye for distinct cloud and fog character, no console errors from the new uniforms (Requirements 4.5, 6.1) |
+|------|------|----------------|
+| AtmNorm-fill: missing fields filled | `src/scene/validate.test.ts` | `normalizeScene` with absent/partial `atmosphere` returns in-range defaults for all four fields |
+| AtmNorm-clamp: out-of-range clamped | `src/scene/validate.test.ts` | Out-of-range `coverage`, `altitude`, `density`, `height` are clamped into their ranges |
+| AtmNorm-idempotent | `src/scene/validate.test.ts` | Calling `normalizeScene` twice on any input gives the same `sky.atmosphere` as calling it once |
+| AtmNorm-fill: never throws | `src/scene/validate.test.ts` | `normalizeScene` never throws for any atmosphere input |
+| Omit key at defaults | `src/scene/validate.test.ts` | `normalizeScene` with DEFAULT_ATMOSPHERE input returns a sky with no `atmosphere` key |
+| AtmLinkOmitAtDefaults | `src/scene/serialize.test.ts` | `encodeScene(DEFAULT_SCENE)` equals the pre-feature GOLDEN_PAYLOAD byte-for-byte |
+| AtmLinkRoundTrip (P1 extension) | `src/scene/serialize.test.ts` | `decodeScene(encodeScene(scene)).sky.atmosphere` deep-equals `scene.sky.atmosphere` for scenes with non-default atmosphere |
+| AtmPresetRange: preset suggested values in range | `src/sky/presets.test.ts` | Every `SkyPresetId`'s suggested atmosphere values are finite and within [0, 1] |
+| Preset suggested values already normalized | `src/sky/presets.test.ts` | `normalizeScene` applied to a scene built from each preset's suggested atmosphere is a no-op |
+| AtmUniformsFinite: uniforms finite for all atmosphere inputs | `src/render/render.test.ts` | Extend existing finite-uniforms fast-check property to vary all four atmosphere fields |
+| Default atmosphere produces today's cloud tuple | `src/render/render.test.ts` | For each preset, `buildSceneUniforms` with DEFAULT_ATMOSPHERE returns `cloud[0] = preset.clouds.cover` and `cloud[2] = preset.clouds.scale` |
+| Density 0 → groundFog[0] = 0 | `src/render/render.test.ts` | `buildSceneUniforms` with fog.density=0 returns `groundFog[0] === 0` |
+| Preset pick applies suggested atmosphere | `src/app/framing.test.ts` | `withSkyPreset(scene, id)` applies suggested atmosphere in one step; `withSkyPreset(scene, 'clear').sky.atmosphere` is undefined (matches DEFAULT_ATMOSPHERE so key is omitted) |
+| Layout probe at 5 sizes | `scripts/e2e.mjs` | Air tab testids not clipped, rackScroll=0, Render visible at 1280×900, 1280×720, 1280×630, 1280×541 and 1093×551 |
+| Fog pixel diff — storm preset | `scripts/e2e.mjs` | Increasing fog.density from 0 to 0.5 on Storm produces a detectable pixel-level difference |
+| Cloud coverage pixel diff | `scripts/e2e.mjs` | Increasing clouds.coverage from 0 to 1 produces a detectable pixel-level difference |
+| Non-default atmosphere link round-trip | `scripts/e2e.mjs` | A link with non-default atmosphere encodes and reloads with the same slider positions |
+| Phone viewer opens fogged link | `scripts/e2e.mjs` | A link with fog renders without error in the phone viewport |
+| Preset pick applies atmosphere in app | `scripts/e2e.mjs` | Picking Storm preset via UI shows the Air tab atmosphere sliders at storm's suggested values |
+| Smoke — per-preset moods | `npm run smoke` | Screenshot of each preset at `render-test.html#sky=<id>` and of `#sky=storm&fog=1&fogh=0.5&cover=1`; no console errors from new uniforms |
+
+## Docs Touched
+
+The following documents outside `src/` and `.kiro/specs/atmosphere/` need updating once this feature is complete:
+
+- **`.kiro/specs/sky/design.md`**: remove "there are no cloud controls in the interface".
+- **`.kiro/steering/product.md`** (if it exists): update the Nov 28 status line to note atmosphere controls shipped.
+- **`docs/architecture.md`**: update `SkyPresetDef.suggested` type (add `atmosphere`) and `SkyState` interface (add `atmosphere?`).
+- **`.kiro/steering/tech.md`**: update the test table (add atmosphere-related test cases) and e2e check count.
+- **`.kiro/steering/structure.md`**: update test tables for `src/scene/validate.test.ts`, `src/scene/serialize.test.ts`, `src/sky/presets.test.ts`, `src/render/render.test.ts`, `src/app/framing.test.ts`.
+- **`README.md`**: regenerate features list via `node scripts/readme-features.mjs`.
+
+## Review Response
+
+| Finding | Status |
+|---------|--------|
+| B1 | Addressed — coverage neutral default is 0.5; CPU maps slider to effective cover via piecewise-linear formula; `uClouds` uniform dropped; existing cloud deck unchanged at default. |
+| B2 | Addressed — altitude mapped on CPU to `uCloud.z` projection scale using `mix(1.4, 0.6, altitude)`; at altitude=0.5 the scale is unchanged; no world-space slab; `cloudLayer` signature unchanged. |
+| B3 | Addressed — "Sun | Air" tab switch in Sky & Light slab head; Air tab holds Haze + 4 atmosphere sliders (≈195 px); layout e2e probe at 5 sizes stated. |
+| B4 | Addressed — canonical-optional approach: `atmosphere?: AtmosphereState` on SkyState; normalizeSky omits key when at DEFAULT_ATMOSPHERE; encode omits key at defaults; GOLDEN_PAYLOAD unchanged; serialize tests listed. |
+| M1 | Addressed — cloud-shadow paragraph deleted entirely; no cloud shadow in this spec. |
+| M2 | Addressed — fog applied inside `applyHaze` only as a single analytic integral; `shadeGround` unchanged; sky-ray term for upward rays; underwater path skipped; FOG_MAX_OPACITY=0.85; FOG_DECAY=30. |
+| M3 | Addressed — `withSkyPreset` and `withAtmosphere` added to `src/app/skySun.ts`; exact types.ts diff given; App.tsx `onSkyPreset` calls `withSkyPreset`; `onAtmosphere`/`onAtmosphereCommit` added to StudioActions; `atmosphere` added to SkyModel; mockData.ts and UiLab.tsx updated in task 5.1. |
+| M4 | Addressed — scene.arb.ts extended with `atmosphere` in `arbRawScene` and `plausibleRawScene` sky records; `sceneProblems` extended to check atmosphere fields; list of breaking tests given. |
+| M5 | Addressed — `renderTest.ts` gains hash options `cover`, `cloudh`, `fog`, `fogh` via `withAtmosphere`; header comment updated; `sceneFrom` typecheck fixed. |
+| M6 | Addressed — tasks.md written. |
+| m1 | Addressed — R6.6 rewritten: CPU computes effective cloud cover and scale in `buildSceneUniforms`; fog GLSL constants named once in sky.glsl. |
+| m2 | Addressed — R6.7 added: first-lit-frame budget maintained; compile cost recorded in renderer/design.md using `#compile`. |
+| m3 | Addressed — R3.3 rewritten: phone viewer renders no SkyPanel; shared links still render. R3.4 rewritten: plain-words hint strip, aria-valuetext, no keyboard shortcut. |
+| m4 | Addressed — labels are "Clouds", "Cloud height", "Fog", "Fog height"; testids `clouds`, `cloud-height`, `fog`, `fog-height`; fog uniform is `uGroundFog` (vec2), SceneUniforms field is `groundFog`; no collision with `uCloud`/`cloud`. |
+| m5 | Addressed — storm rationale is "moderate valley fog" (matches R4.2); docs-touched list added at end of design. |
+| X1 | Addressed — tasks.md written. |
+| X2 | Addressed — canonical-optional approach stated explicitly; `normalizeScene` fills from DEFAULT_ATMOSPHERE; `sceneProblems` checks key omission at defaults; all breaking Scene literals listed in task 1.1. |
+| X3 | Addressed — `encodeScene` omits key at defaults; test `AtmLinkOmitAtDefaults` added to serialize.test.ts. |
+| X4 | Addressed — B1 fix (neutral default 0.5 = preset's own deck). |
+| X5 | Addressed — B3 fix (Sun/Air tab). |
+| X7 | Addressed — M2 fix (applyHaze only). |
+| X11 | Addressed — M4 fix (scene.arb.ts extended). |
+| X12 | Addressed — M3 fix: exact SkyModel and StudioActions diff given; mockData.ts and UiLab.tsx in task 5.1. |
+| X13 | Addressed — M5 fix: `renderTest.ts` hash options `cover`, `cloudh`, `fog`, `fogh` added in task 4.1. |
+| X18 | Addressed — m2 fix: R6.7 adds `#compile` check; recorded in renderer/design.md in task 4.2. |
+| X19 | Addressed — correctness properties renamed to descriptive names (AtmNorm-fill, AtmNorm-clamp, etc.) that do not collide with global P1–P4. |
+| X20 | Not applicable — H1 is "Requirements: Atmosphere" in requirements.md; already correct. |

@@ -4,35 +4,36 @@
 
 ## Introduction
 
-The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a procedural cloud deck with coverage and altitude knobs, and low-lying ground fog that pools in valleys and over water. Both effects are driven by the same fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (which today exists only as fixed per-preset data with no user controls) and adds ground fog as a companion effect.
+The Atmosphere feature extends Cairn's sky system with two classic landscape-studio controls absent from the existing haze slider: a user-controllable cloud deck and low-lying ground fog that pools in valleys. Both effects run in the same shared fragment shader used for preview and final render, so preview and final always agree. This closes the stretch-goal cloud layer noted in the PRD (which today exists as fixed per-preset data with no user controls) and adds ground fog as a companion effect.
 
 ## Glossary
 
-- **Cloud deck**: a procedural layer of clouds at a configurable altitude, characterised by its coverage (how much sky is covered) and altitude (how high the base sits).
-- **Coverage**: the fraction of the sky covered by the cloud deck, in [0, 1]; 0 = clear sky, 1 = fully overcast.
-- **Altitude**: the height of the cloud deck base above the terrain origin, in heightmap units [0, 1]; 0 = ground level, 1 = maximum height.
-- **Ground fog**: low-lying atmospheric scattering that pools in valleys and over water, distinct from the existing uniform haze.
-- **Fog density**: how opaque the ground fog is, in [0, 1]; 0 = no fog, 1 = maximum fog.
+- **Cloud deck**: the procedural layer of clouds already drawn by each sky preset. The Coverage slider scales how dense that deck appears, from clear (0) through the preset's natural deck (0.5, the neutral default) up to fully overcast (1). At the neutral default every existing scene renders exactly as it did before this feature.
+- **Coverage**: the user-facing slider value in [0, 1] that drives cloud density. 0 = no clouds, 0.5 = the preset's own deck unchanged, 1 = fully overcast.
+- **Cloud height**: the user-facing slider value in [0, 1] that controls the apparent height of the cloud deck. It maps on the CPU to the projection scale passed in the existing `uCloud` uniform; it does not move a world-space slab.
+- **Ground fog**: low-lying atmospheric scattering applied as a single analytic height-fog integral along the ray, inside the existing `applyHaze` path. It is distinct from the uniform aerial haze controlled by the Haze slider.
+- **Fog density**: how opaque the ground fog is, in [0, 1]; 0 = no fog.
 - **Fog height**: the world height up to which the ground fog is concentrated, in heightmap units [0, 1]; 0 = at ground level only, 1 = extends to the top of the terrain scale.
-- **AtmosphereState**: the new sub-object on `SkyState` holding `clouds` (`coverage`, `altitude`) and `fog` (`density`, `height`).
-- **Sky preset**: a named atmosphere (`SkyPresetId`: `clear`, `dusk`, `storm`, `bloodMoon`); each now also carries suggested `clouds` and `fog` values.
+- **AtmosphereState**: the optional sub-object on `SkyState` holding `clouds` (`coverage`, `altitude`) and `fog` (`density`, `height`). The key is omitted from the encoded scene when all four values equal `DEFAULT_ATMOSPHERE`, so existing links are unaffected.
+- **DEFAULT_ATMOSPHERE**: `{ clouds: { coverage: 0.5, altitude: 0.5 }, fog: { density: 0, height: 0.3 } }`. At these values every existing scene renders exactly as today.
+- **Sky preset**: a named atmosphere (`SkyPresetId`: `clear`, `dusk`, `storm`, `bloodMoon`); each now also carries suggested `clouds` and `fog` values in its `suggested` block.
 
 ## Requirements
 
 ### Requirement 1: Cloud deck controls
 
-**User Story:** As a user, I want to adjust how much cloud covers the sky and how high it sits, so that I can set a dramatic overcast scene or a clear day without changing the whole sky preset.
+**User Story:** As a user, I want to adjust how dense the sky's cloud cover is and how high the deck sits, so that I can dial from a clear sky to a dramatic overcast without changing the whole sky preset.
 
 _Traces to PRD: Stretch goal "Cloud layer: one procedural cloud deck with coverage and height controls."_
 
 #### Acceptance Criteria
 
-1. THE SYSTEM SHALL expose a Coverage slider that sets `sky.atmosphere.clouds.coverage` within [`CLOUD_COVERAGE_MIN`, `CLOUD_COVERAGE_MAX`] = [0, 1] and updates the live preview within one frame.
-2. THE SYSTEM SHALL expose an Altitude slider that sets `sky.atmosphere.clouds.altitude` within [`CLOUD_ALTITUDE_MIN`, `CLOUD_ALTITUDE_MAX`] = [0, 1] and updates the live preview within one frame.
-3. WHEN the user finishes one Coverage or Altitude slider drag THE SYSTEM SHALL record it as one undo step.
+1. THE SYSTEM SHALL expose a Clouds slider (testid `clouds`) that sets `sky.atmosphere.clouds.coverage` within [`CLOUD_COVERAGE_MIN`, `CLOUD_COVERAGE_MAX`] = [0, 1] and updates the live preview within one frame.
+2. THE SYSTEM SHALL expose a Cloud height slider (testid `cloud-height`) that sets `sky.atmosphere.clouds.altitude` within [`CLOUD_ALTITUDE_MIN`, `CLOUD_ALTITUDE_MAX`] = [0, 1] and updates the live preview within one frame.
+3. WHEN the user finishes one Clouds or Cloud height slider drag THE SYSTEM SHALL record it as one undo step.
 4. WHEN `coverage` is 0 THE SYSTEM SHALL draw no clouds in the sky, with no visible artefact on terrain or water.
-5. WHEN `coverage` increases from 0 to 1 THE SYSTEM SHALL show a visibly denser cloud deck in the sky region of both the preview and the final render.
-6. WHEN `altitude` changes THE SYSTEM SHALL move the cloud deck base higher or lower in the scene in a way that is visually distinct at different values.
+5. WHEN `coverage` increases from 0 to 1 THE SYSTEM SHALL show a visibly denser cloud deck in the sky region of both the preview and the final render, relative to the preset's natural deck at the neutral default of 0.5.
+6. WHEN `altitude` changes THE SYSTEM SHALL move the apparent cloud deck higher or lower in the scene in a way that is visually distinct at different values.
 
 ### Requirement 2: Ground fog controls
 
@@ -42,15 +43,15 @@ _Traces to PRD: Atmosphere controls beyond the existing haze slider._
 
 #### Acceptance Criteria
 
-1. THE SYSTEM SHALL expose a Fog Density slider that sets `sky.atmosphere.fog.density` within [`FOG_DENSITY_MIN`, `FOG_DENSITY_MAX`] = [0, 1] and updates the live preview within one frame.
-2. THE SYSTEM SHALL expose a Fog Height slider that sets `sky.atmosphere.fog.height` within [`FOG_HEIGHT_MIN`, `FOG_HEIGHT_MAX`] = [0, 1] and updates the live preview within one frame.
-3. WHEN the user finishes one Fog Density or Fog Height slider drag THE SYSTEM SHALL record it as one undo step.
-4. WHEN `density` is 0 THE SYSTEM SHALL draw no ground fog, leaving the lower terrain identical to the same scene with the fog absent.
+1. THE SYSTEM SHALL expose a Fog slider (testid `fog`) that sets `sky.atmosphere.fog.density` within [`FOG_DENSITY_MIN`, `FOG_DENSITY_MAX`] = [0, 1] and updates the live preview within one frame.
+2. THE SYSTEM SHALL expose a Fog height slider (testid `fog-height`) that sets `sky.atmosphere.fog.height` within [`FOG_HEIGHT_MIN`, `FOG_HEIGHT_MAX`] = [0, 1] and updates the live preview within one frame.
+3. WHEN the user finishes one Fog or Fog height slider drag THE SYSTEM SHALL record it as one undo step.
+4. WHEN `density` is 0 THE SYSTEM SHALL draw no ground fog, leaving the lower terrain identical to the same scene with fog absent.
 5. WHEN `density` is greater than 0 THE SYSTEM SHALL concentrate the fog effect below `fog.height` in world space, fading it out above that height so that mountain peaks remain visible while valleys fill.
 6. WHEN `density` is greater than 0 THE SYSTEM SHALL tint the fog with the active sky preset's haze colour, so the fog reads as atmospheric rather than opaque.
 7. WHEN fog density changes THE SYSTEM SHALL produce a detectable pixel-level difference in the preview, verifiable by the e2e fog check in `scripts/e2e.mjs`.
 
-### Requirement 3: Atmosphere section in the Sky & Light panel
+### Requirement 3: Atmosphere controls in the Sky & Light panel
 
 **User Story:** As a user, I want the cloud and fog controls grouped in the Sky & Light panel, so that all atmosphere-related settings are in one place without navigating away.
 
@@ -58,11 +59,11 @@ _Traces to PRD: Interface rules, "no placeholder panels and no dead buttons"; "p
 
 #### Acceptance Criteria
 
-1. THE SYSTEM SHALL add an "Atmosphere" section to the Sky & Light panel containing the Coverage, Altitude, Fog Density and Fog Height sliders.
-2. WHILE the window height is at or below 760 px (the stacked-editor tightening tier from the app-shell spec) THE SYSTEM SHALL keep every Atmosphere control visible and reachable without sideways scrolling, using the same compact layout rules that govern the existing Sky & Light controls.
-3. WHILE the app shows the phone viewer layout THE SYSTEM SHALL hide the Atmosphere editing controls and include them in the "editing needs a wider screen" notice.
-4. THE SYSTEM SHALL show each slider's shortcut or value in its tooltip and expose the current value to assistive technology.
-5. THE SYSTEM SHALL label the controls with plain words matching the Glossary: "Coverage", "Altitude", "Fog Density", "Fog Height".
+1. THE SYSTEM SHALL add a "Sun | Air" tab switch to the Sky & Light slab head; the Sun tab shows the existing sky dome and sun readout; the Air tab shows the Haze slider and the four atmosphere sliders (Clouds, Cloud height, Fog, Fog height). The sky preset tiles remain visible at all times regardless of the active tab.
+2. WHILE a fine-pointer window is wider than 900 px and taller than 540 px THE SYSTEM SHALL keep every Atmosphere control, the Haze slider and the Render button on screen and unobstructed with no rack overflow (consistent with app-shell R2.2). The layout must pass e2e probes at 1280×900, 1280×720, 1280×630, 1280×541 and 1093×551.
+3. WHILE the app shows the phone viewer layout THE SYSTEM SHALL not render the Atmosphere controls (PhoneStudio renders no SkyPanel), and a shared link's clouds and fog SHALL still render in the preview.
+4. Each Atmosphere slider SHALL have a plain-words `hint` for the hint strip and announce its value through `aria-valuetext` (the existing Slider component), with no keyboard shortcut.
+5. THE SYSTEM SHALL label the controls with plain words matching the Glossary: "Clouds", "Cloud height", "Fog", "Fog height". Tab switch testids: `sky-tab-sun`, `sky-tab-air`.
 
 ### Requirement 4: Sky presets suggest atmosphere values
 
@@ -73,8 +74,8 @@ _Traces to PRD: Sky and light, "switch the whole atmosphere with one click"; sky
 #### Acceptance Criteria
 
 1. WHEN the user picks a sky preset THE SYSTEM SHALL apply its suggested `clouds.coverage`, `clouds.altitude`, `fog.density` and `fog.height` values together with its sun, haze and sky colours, all in one undo step.
-2. THE SYSTEM SHALL define suggested atmosphere values for all four presets (`clear`, `dusk`, `storm`, `bloodMoon`): `clear` suggests no clouds and no fog; `dusk` suggests light cloud cover and light low fog; `storm` suggests heavy cloud cover and moderate fog; `bloodMoon` suggests thin high cloud and no fog.
-3. WHEN a preset has been applied THE SYSTEM SHALL let the user adjust Coverage, Altitude, Fog Density and Fog Height freely without leaving the preset.
+2. THE SYSTEM SHALL define suggested atmosphere values for all four presets as follows: `clear` suggests coverage=0.5 (the preset's natural deck), altitude=0.5, density=0 (no fog); `dusk` suggests coverage=0.5 (neutral deck), altitude=0.4, density=0.2 (light valley mist), height=0.25; `storm` suggests coverage=0.9 (near-total overcast), altitude=0.3, density=0.4 (moderate valley fog), height=0.35; `bloodMoon` suggests coverage=0.3 (thin high cloud), altitude=0.6, density=0 (no fog), height=0.3. For each preset, coverage=0.5 is the neutral value that reproduces the preset's current fixed cloud deck unchanged.
+3. WHEN a preset has been applied THE SYSTEM SHALL let the user adjust Clouds, Cloud height, Fog and Fog height freely without changing the preset id.
 4. THE SYSTEM SHALL ensure every sky preset's suggested `clouds` and `fog` values are within their defined ranges and already normalized, verified by `src/sky/presets.test.ts`.
 5. WHEN each preset is rendered at 1280 x 720 THE SYSTEM SHALL produce a visually distinct atmosphere consistent with the preset's mood, confirmed by the smoke-test screenshot of each preset.
 
@@ -86,13 +87,13 @@ _Traces to PRD: Export and share, "a link that reopens the same scene"; tech rul
 
 #### Acceptance Criteria
 
-1. THE SYSTEM SHALL add `atmosphere: { clouds: { coverage: number; altitude: number }; fog: { density: number; height: number } }` to `SkyState` in `src/scene/types.ts`.
-2. WHEN `normalizeScene` receives a scene object whose `sky.atmosphere` field is absent or partially absent THE SYSTEM SHALL fill every missing sub-field with its default value (`coverage`: 0, `altitude`: 0.5, `density`: 0, `height`: 0.3) rather than throwing.
+1. THE SYSTEM SHALL add `atmosphere?: AtmosphereState` as an optional field to `SkyState` in `src/scene/types.ts`, where `AtmosphereState = { clouds: { coverage: number; altitude: number }; fog: { density: number; height: number } }`.
+2. WHEN `normalizeScene` receives a scene object whose `sky.atmosphere` field is absent or partially absent THE SYSTEM SHALL fill every missing sub-field from `DEFAULT_ATMOSPHERE` (`coverage`: 0.5, `altitude`: 0.5, `density`: 0, `height`: 0.3) rather than throwing.
 3. WHEN `normalizeScene` receives `clouds.coverage`, `clouds.altitude`, `fog.density` or `fog.height` outside their defined ranges THE SYSTEM SHALL clamp each value into its range.
-4. THE SYSTEM SHALL keep `normalizeScene` idempotent: calling it twice on any input produces the same result as calling it once.
-5. FOR ALL normalized scenes with non-default atmosphere values, THE SYSTEM SHALL encode then decode the scene to exactly the same scene (P1 link round-trip), without editing `LINK_DICTIONARY`.
+4. THE SYSTEM SHALL keep `normalizeScene` idempotent: calling it twice on any input produces the same `sky.atmosphere` as calling it once.
+5. WHEN a scene's atmosphere equals `DEFAULT_ATMOSPHERE` THE SYSTEM SHALL omit the `atmosphere` key from the encoded payload, so that `encodeScene(DEFAULT_SCENE)` produces the same string as before this feature and `GOLDEN_PAYLOAD` in `serialize.test.ts` is unchanged.
 6. THE SYSTEM SHALL add range constants `CLOUD_COVERAGE_MIN`, `CLOUD_COVERAGE_MAX`, `CLOUD_ALTITUDE_MIN`, `CLOUD_ALTITUDE_MAX`, `FOG_DENSITY_MIN`, `FOG_DENSITY_MAX`, `FOG_HEIGHT_MIN`, `FOG_HEIGHT_MAX` to `src/scene/constants.ts`.
-7. WHEN `normalizeScene` is called with any input, including inputs that contain no atmosphere fields, THE SYSTEM SHALL not throw, verified by the normalization property tests in `src/scene/validate.test.ts`.
+7. WHEN `normalizeScene` is called with any input, including inputs with no atmosphere fields, hostile types or non-finite numbers, THE SYSTEM SHALL not throw, verified by the normalization property tests in `src/scene/validate.test.ts`.
 
 ### Requirement 6: Shader integration within GPU budget
 
@@ -102,12 +103,13 @@ _Traces to PRD: Live preview ≥ 30 fps on integrated GPU; Final render 1280 x 7
 
 #### Acceptance Criteria
 
-1. THE SYSTEM SHALL implement the cloud deck and ground fog in the existing shared fragment shader, never in a separate shader, so the same code path runs in preview and final.
-2. WHEN cloud coverage changes THE SYSTEM SHALL produce a detectable pixel-level difference in both the preview and the final render, verified by the e2e cloud check in `scripts/e2e.mjs`.
+1. THE SYSTEM SHALL implement the cloud deck coverage and cloud height adjustments entirely on the CPU in `buildSceneUniforms`, passing the results through the existing `uCloud` uniform; no new cloud-related GLSL is needed.
+2. THE SYSTEM SHALL implement ground fog as a new `groundFog(ro, rd, t)` function in the existing shared fragment shader (`src/render/shaders/sky.glsl`), applied inside `applyHaze` only, so the same code path runs in preview and final.
 3. WHILE rendering the live preview with clouds and fog enabled at their maximum values THE SYSTEM SHALL maintain at least 30 fps on a mid-range integrated GPU at the default preview scale.
 4. WHILE rendering a final 1280 x 720 frame with clouds and fog enabled at their maximum values THE SYSTEM SHALL complete within 20 seconds.
 5. WHEN the cloud and fog uniforms are assembled by `buildSceneUniforms` THE SYSTEM SHALL produce finite values for every combination of sky preset, `coverage`, `altitude`, `density` and `height`, verified by `src/render/render.test.ts`.
-6. IF any new blending or density calculation for clouds or fog appears in GLSL THEN THE SYSTEM SHALL provide a matching TypeScript function in the CPU codebase, following the CPU-mirror rule in `shaders.md`.
+6. THE SYSTEM SHALL compute the effective cloud cover and scale in `buildSceneUniforms` (TypeScript) and pass them through the existing `uCloud` uniform; the fog's GLSL constants (`FOG_DECAY`, `FOG_MAX_OPACITY`) are named once in `sky.glsl`.
+7. THE SYSTEM SHALL maintain the first-lit-frame budget of within 3 s on a warm cache; shader compile cost before and after this feature SHALL be recorded in `renderer/design.md` using `render-test.html#compile`.
 
 ### Requirement 7: Atmosphere state travels with the scene
 
@@ -119,4 +121,4 @@ _Traces to PRD: Export and share, "a link that reopens the same scene"; sky spec
 
 1. WHEN a scene containing non-default `atmosphere` values is saved to a link and loaded back THE SYSTEM SHALL restore `clouds.coverage`, `clouds.altitude`, `fog.density` and `fog.height` exactly, covered by the P1 property in `src/scene/serialize.test.ts`.
 2. IF a loaded scene holds an `atmosphere` field with out-of-range or missing sub-fields THEN THE SYSTEM SHALL normalize it (clamp, fill defaults) instead of failing, as covered by the normalization property tests in `src/scene/validate.test.ts`.
-3. THE SYSTEM SHALL not edit `LINK_DICTIONARY` in `src/scene/serialize.ts`; backward compatibility with existing links is preserved by `normalizeScene` filling defaults for absent fields.
+3. WHEN a scene's atmosphere equals `DEFAULT_ATMOSPHERE` THE SYSTEM SHALL omit the `atmosphere` key from the encoded link, preserving backward compatibility with every existing shared link. The `LINK_DICTIONARY` in `src/scene/serialize.ts` SHALL NOT be edited.

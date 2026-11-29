@@ -49,9 +49,12 @@ _Plan: preview shader: ray-marched terrain, sky, sun and an orbit camera._
 
 _Plan: materials by height and slope, water, haze._
 
-- **Specced:** nothing was written or changed in Kiro today. Kiro was used to review the
-  existing specs, steering and hooks (sessions below).
-- **Vibe-coded:** nothing in Kiro today.
+- **Specced:** in spec mode (`--mode spec`), Kiro wrote four new specs: `sample-gallery`
+  (session 8), `objects` (session 9), `atmosphere` (session 10, finished in session 13) and
+  `terrain-shaping` (session 11). Earlier in the day it reviewed the existing specs, steering and
+  hooks (sessions 1 to 5).
+- **Vibe-coded:** nothing in Kiro today. Kiro edited steering (session 6) and specs only, no
+  application code.
 - **A prompt that worked:** session 3 below: "This project has four property-based tests named
   P1 to P4 … For each one, name the test file, the spec requirement in .kiro/specs it traces to,
   and explain in one sentence what property fast-check is checking. Then run exactly this
@@ -60,8 +63,12 @@ _Plan: materials by height and slope, water, haze._
 - **Where Kiro went wrong, and how steering fixed it:** in session 2, Kiro reported that no test
   checks that a live sculpt replays to the same heightmap. That test exists, in
   `src/app/sculptSync.test.ts` (together with `src/terrain/heightfield.test.ts`), outside the
-  `src/terrain` folder the prompt pointed it at. Steering has not been changed for this yet; a
-  candidate fix is a list of where each spec's tests live in `.kiro/steering/tech.md`.
+  `src/terrain` folder the prompt pointed it at. In session 6 Kiro fixed this in steering: it
+  added a "Where tests live" table to `.kiro/steering/tech.md` (always included) that maps every
+  test file to its spec. In session 7, the same audit prompt run again cited
+  `src/app/sculptSync.test.ts` for the replay test and `src/scene/validate.ts` for the stroke
+  caps, and found no unmet must-have. It made one new slip: it named `src/app/framing.ts`,
+  which does not exist (`PRESET_VIEWS` is in `src/app/presetViews.ts`).
 
 ### Kiro sessions
 
@@ -122,6 +129,46 @@ Follow-ups from Kiro's review:
 - Add a timing check for a brush dab plus patch upload (4 ms): still open; it has only been
   measured by hand.
 - Rerun session 3 once the Dunes change has landed: done (session 5).
+
+### More Kiro sessions, later on Nov 28
+
+The repo was pushed to https://github.com/DJ-Addy/cairn-landscape-studio and deployed to
+https://dj-addy.github.io/cairn-landscape-studio/ before these sessions.
+
+6. **Steering fix** ([transcript](docs/kiro-sessions/06-steering-tests-map.txt)). Allowed to
+   write files. Kiro added the "Where tests live" table to `.kiro/steering/tech.md`: all 18 test
+   files plus `scripts/e2e.mjs`, each mapped to its spec and main behaviour.
+7. **Terrain audit after the steering fix**
+   ([transcript](docs/kiro-sessions/07-terrain-audit-after-steering.txt)). The session 2 prompt,
+   unchanged. Result described under "Where Kiro went wrong" above.
+8. **Sample gallery spec** ([transcript](docs/kiro-sessions/08-gallery-spec.txt)). Spec mode.
+   Kiro wrote `.kiro/specs/sample-gallery/` (requirements in EARS form, design, a 7-task plan) for
+   the PRD's first stretch item. When it saved `requirements.md`, the `spec-readme` hook ran
+   `scripts/readme-features.mjs` and added the gallery to the README feature list. The session
+   could not run commands itself, so the README change came from the hook.
+9. to 11. **Objects, atmosphere and terrain-shaping specs**
+   ([09](docs/kiro-sessions/09-objects-spec.txt), [10](docs/kiro-sessions/10-atmosphere-spec.txt),
+   [11](docs/kiro-sessions/11-terrain-shaping-spec.txt)). Spec mode, three sessions run in
+   parallel for more parity with classic landscape studios: primitive objects with chrome, glass
+   and other materials; a cloud deck and ground fog; erosion, terraces and roughness. Running
+   them in parallel got Kiro throttled ("Too many requests, client has been throttled"). The
+   objects and terrain-shaping specs were complete; atmosphere had no `tasks.md`. Kiro added a
+   `.config.kiro` file to each new spec folder.
+12. **Atmosphere tasks, resumed** ([transcript](docs/kiro-sessions/12-atmosphere-tasks.txt)).
+    Resuming the atmosphere session with `--resume-id` was throttled again and timed out with no
+    output.
+13. to 16. **Spec revisions from an independent review**
+    ([13](docs/kiro-sessions/13-atmosphere-revision.txt) to
+    [16](docs/kiro-sessions/16-terrain-shaping-revision.txt)). Claude Code review agents checked
+    the four specs against the real code and confirmed 67 findings plus 21 cross-spec conflicts
+    (in [`docs/reviews/spec-review/`](docs/reviews/spec-review/), with the cross-spec decisions in
+    `decisions.md`). Kiro was asked to revise each spec from them, one at a time. In session 13 it
+    rewrote the atmosphere requirements and design and wrote its `tasks.md` (16 tasks): neutral
+    defaults so existing links render unchanged, the atmosphere block left out of links when it
+    is at its defaults, and a compact "Air" tab for the new controls. Before it could add the
+    review-response section, every session stopped with "You've reached your monthly usage
+    limit". The objects, sample-gallery and terrain-shaping revisions (sessions 14 to 16) did not
+    run for the same reason.
 
 ## Sun Nov 29, 2026
 
