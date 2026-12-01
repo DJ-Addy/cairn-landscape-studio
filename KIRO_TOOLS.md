@@ -1,9 +1,10 @@
 # Kiro tools map
 
 This file maps each piece of Cairn's build to the Kiro feature that drives it, and says plainly
-what actually ran. Kiro CLI's monthly usage limit was reached on Nov 28, 2026, and it resets on
-Dec 28, after the submission deadline, so the parity features (atmosphere, primitive objects,
-sample gallery, terrain shaping) are being implemented by Claude Code from the specs Kiro wrote.
+what actually ran. Kiro CLI's monthly usage limit was reached on Nov 28, 2026, and at the time
+it was not expected to lift before the deadline, so Claude Code implemented the parity features
+(atmosphere, primitive objects, sample gallery, terrain shaping) from the specs Kiro wrote. The
+limit lifted on Nov 30 after the monthly reset, and Kiro was used again from session 17 on.
 The rows below record which Kiro tool would run each step inside Kiro, so the work can be
 replayed in Kiro later and so a reader can see how the repo's `.kiro` setup covers it.
 
@@ -28,7 +29,7 @@ replayed in Kiro later and so a reader can see how the repo's `.kiro` setup cove
 | Trace and run the P1 to P4 property tests | Property-based testing; `run_command` | Kiro, sessions 3 and 5 |
 | Review the hooks and the MCP config | Hooks, MCP | Kiro, session 4 |
 | Fix the audit's blind spot with a test map | Steering (`tech.md`, "Where tests live") | Kiro, session 6 |
-| Refresh the README feature list when a spec changes | Hook `spec-readme` (on save of `requirements.md`) | Kiro hook fired during sessions 8 and 13 |
+| Refresh the README feature list when a spec changes | Hook `spec-readme` (on save of `requirements.md`) | Likely the Kiro hook in sessions 8 and 13: the README was regenerated about 0.2 s after Kiro saved `requirements.md`, in sessions that could not run commands, and Kiro's transcripts show no README edit. The transcripts do not log hook runs, so this is inferred, not shown. |
 | Spec the sample gallery | Spec mode | Kiro, session 8 |
 | Spec primitive objects, atmosphere, terrain shaping | Spec mode | Kiro, sessions 9 to 11 |
 | Revise the atmosphere spec from review; write its tasks | Spec mode | Kiro, session 13 (stopped by the usage limit) |
@@ -47,7 +48,7 @@ Spec: `.kiro/specs/atmosphere/` (all 10 tasks ticked). Steering in play for ever
 4.1 were written by Claude Code in an earlier session of this run; this session re-verified them
 (the whole test suite, plus the pixel comparison with the previous commit) before going on.
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | Neutral-default baseline (before any change) | Vibe coding, steered by `tech.md` (render-test) | none | `navigate_page` to `render-test.html` (default, each preset, `#final&w=1280&h=720`) and the app, `take_screenshot` | Claude Code: `shots/atm/cap.mjs` against an export of the previous commit and the working tree; `shots/atm/diff.mjs` per image |
 | 1.1 `AtmosphereState`, `DEFAULT_ATMOSPHERE`, `normalizeAtmosphere`, `scene.arb.ts` | Spec task execution (`atmosphere/tasks.md` 1.1) | `property-tests-scene` (saves in `src/scene/`) | none | Claude Code (earlier session); re-run here: `npx vitest run` (all 18 files), the `property-tests-scene` command `npx vitest run src/scene` by hand |
@@ -67,10 +68,10 @@ Spec: `.kiro/specs/atmosphere/` (all 10 tasks ticked). Steering in play for ever
 
 Two independent verifications of the atmosphere build reported five findings; each was
 reproduced before it was fixed (`atmosphere/tasks.md` wave 7, and the design's Review
-response). Same steering as above; `.kiro/specs/objects/` was not touched because another
-engineer owns it.
+response). Same steering as above; `.kiro/specs/objects/` was not touched because a parallel Claude Code
+agent owned it.
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | Reproduce all five findings | Vibe coding, steered by `look.md`, `tech.md` | none | `resize_page` to 16 sizes and `evaluate_script` to count title lines; `take_snapshot` (accessibility tree) at 700 x 900; `navigate_page` to `render-test.html#cover=…` and Dunes with Storm's fog, `take_screenshot` | Claude Code: `shots/atm-fix/titles.mjs`, `headfit.mjs` (title and head widths), `aria.mjs` (Playwright `ariaSnapshot`), `holes.mjs` (open sky and island light per preset), smoke screenshots of Dunes under Storm; `grep` for `applyHaze` / `fogSky` |
 | 7.1 objects spec drift (ATM-CC-1) | Spec mode (`atmosphere/design.md` Docs Touched and Review response) | none | none | Claude Code: recorded the replacement wording for the objects spec's owner; the objects spec itself left open |
@@ -87,7 +88,7 @@ Spec: `.kiro/specs/objects/` (all 18 tasks plus verification task 8 ticked). Bui
 
 #### Core: scene model, distance functions, shader
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | 1.1 Scene.objects end to end, links keep their bytes | Spec task execution, objects/tasks.md 1.1; steering tech.md (scene model rules, share-link format), structure.md (scene contract), product.md | property-tests-scene on each save under src/scene (types, constants, defaults, validate, serialize and their tests); none for src/render/renderTest.ts | none needed (pure Node work) | Reviewed the inherited diff against the task; npm run typecheck; npx vitest run src/scene; npm test; printed encodeScene(DEFAULT_SCENE) with vite-node in the HEAD export and the working tree (51 chars, identical) |
 | 1.2 Arbitraries, sceneProblems and P5 | Spec task execution, objects/tasks.md 1.2; steering tech.md (property-test conventions, P ids) | property-tests-scene (scene.arb.ts, serialize.test.ts, validate.test.ts saves) | none | npx vitest run src/scene: P1, both P5 properties at 300 runs, GOLDEN_OBJECTS_PAYLOAD, 12-object link 662 chars logged; npm test |
@@ -105,7 +106,7 @@ Spec: `.kiro/specs/objects/` (all 18 tasks plus verification task 8 ticked). Bui
 
 #### Interface: Objects tab, selection, dragging, e2e
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | 6.1 Pure object edits and terrain changes that keep objects | Spec task execution of objects/tasks.md 6.1. Governing steering: tech.md (scene model rules: immutable scenes, endCoalesce) and structure.md (pure recipes in src/app, tests beside modules). | None: no repo hook matches src/app (property-tests covers src/terrain, src/scene, src/materials and now src/objects). Its command was run by hand. | None needed (pure Node work). | Wrote objectEdits.ts and objectEdits.test.ts, withTerrainSeed and PRESET_DEFAULT_NOTE, and the appLogic test that terrain changes keep objects. Ran npx vitest run src/app (4 files, 32 tests), npm run typecheck and npm test. |
 | 6.2 The Objects page | Spec task execution of objects/tasks.md 6.2. Governing steering: look.md (tactile chrome, sphere swatches, original icons), product.md (originality guardrails, no dead controls, plain words), structure.md (ui never imports render or objects), and tech.md (page contract, budgets). decisions.md item 4 governed the layout. | None. Saving src/render/uniforms.ts and renderer.ts does not match shader-smoke (that hook covers src/render/shaders/ and shaders.ts only), and nothing matches src/ui or src/app. Smoke was run by hand anyway. | navigate_page to localhost /, ui-lab.html#objects, #selected and #full; take_screenshot at 1440x900, 1366x768, 1280x720, 1280x630, 1093x551, 1024x768 and 1280x541; evaluate_script to measure slab heights, head fit and rack scroll; list_console_messages. | Throwaway Playwright scripts (shots/objects-ui/look.mjs, measure.mjs, keys.mjs) against a dev server, with each screenshot opened. Smoke of ui-lab.html#objects, #selected and #full and of index.html with Add cairn; that run exposed the click race and the command was amended. e2e runs 2 and 3 of the new checks. |
@@ -116,7 +117,7 @@ Spec: `.kiro/specs/objects/` (all 18 tasks plus verification task 8 ticked). Bui
 
 #### Verification fixes
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | OBJ-V1: a failed objects program must not redraw for ever | Spec task execution, objects/tasks.md 8.1 (added). Governing steering: shaders.md (errors and checking), tech.md (budgets). | None. Only src/render/renderer.ts was saved, and shader-smoke matches src/render/shaders/ and shaders.ts only. | navigate_page to a demo link with an init script that injects #error; evaluate_script for window.__cairn.frames() and objectsPending(); list_console_messages for the expected shader errors. | The verifier's failcompile.mjs, copied to shots/objects-fix and run before (59.9 idle fps, stuck pending) and after (0 idle fps, not pending, plain render with 32 samples). Then a new e2e check that uses the same injection. |
 | OBJ-V2 and OBJ-V3: a paused gesture is one undo step; a drag ends on Delete, Escape or a foreign change | Spec task execution 8.1. Governing steering: tech.md (scene model rules: one undo step per gesture), structure.md (store API, owned by app-shell, so the app-shell design was updated first). | property-tests-scene on the saves of src/scene/store.ts and store.test.ts (npx vitest run src/scene). Nothing for src/app. | evaluate_script to drive pointer drags and keys and read scene().objects and selection(). | The verifier's select.mjs and sliderhold.mjs before and after. Every case passes after the fix. A store unit test with fake timers. npx vitest run src/scene src/app src/ui. Two new e2e checks: a drag and the Size slider each held 1.2 s; Delete and Escape mid-drag. |
@@ -133,21 +134,21 @@ Spec: `.kiro/specs/objects/` (all 18 tasks plus verification task 8 ticked). Bui
 
 Spec: `.kiro/specs/terrain-shaping/`. Built by Claude Code in parallel with the sample gallery, then checked by three independent verifiers (findings in [docs/reviews/feature-verification/gallery-and-shaping.md](docs/reviews/feature-verification/gallery-and-shaping.md)). Steering in play: `product.md`, `tech.md`, `structure.md` (always); `look.md` (auto).
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | 1.1 Pin today's terrain | Spec task execution (terrain-shaping tasks.md 1.1); steering product.md, tech.md, structure.md (always) | property-tests-terrain (src/terrain/generate.test.ts saved) | none (Node only) | vite-node checksum script on unchanged code (all 10 values matched the spec); added the P6 pin test; npx vitest run src/terrain/generate.test.ts |
-| 2.1 Scene model and links | Spec task execution 2.1; always-on steering; shaders.md loads for the src/render/renderTest.ts edit | property-tests-scene (types, constants, defaults, validate, serialize, tests); property-tests-terrain (heightfield.test.ts) | none | Edits to the scene model plus every literal that typecheck reported; npm run typecheck (the only error was the other engineer's SAMPLE_SCENES work in progress); CI-style full vitest run: 263 passed |
+| 2.1 Scene model and links | Spec task execution 2.1; always-on steering; shaders.md loads for the src/render/renderTest.ts edit | property-tests-scene (types, constants, defaults, validate, serialize, tests); property-tests-terrain (heightfield.test.ts) | none | Edits to the scene model plus every literal that typecheck reported; npm run typecheck (the only error was the parallel Claude Code agent's SAMPLE_SCENES work in progress); CI-style full vitest run: 263 passed |
 | 2.2 Arbitraries and link tests | Spec task execution 2.2 | property-tests-scene | none | Extended scene.arb.ts; added shape tests to validate.test.ts and serialize.test.ts; npx vitest run src/scene (114 passed; shaped link 116 characters) |
 | 3.1 Split generate.ts | Spec task execution 3.1 | property-tests-terrain | none | Refactor into generateUnshaped and finishBase; npx vitest run src/terrain (pins hold) |
 | 3.2 shape.ts: Roughness and Terraces | Spec task execution 3.2 | property-tests-terrain (shape.ts, presets.ts, generate.ts, index.ts) | none | New shape.ts; terraceValue exported; vite-node terrace metric script (reproduced the spec's numbers); npx vitest run src/terrain |
 | 3.3 Shape tests, P2 extended, timing | Spec task execution 3.3 | property-tests-terrain | none | shape.test.ts (P6, roughness and terrace character); generate.test.ts (P2 with shapes, range and border with shapes, timing at max); vite-node roughness metric script; vitest |
-| 4.1 Two memos | Spec task execution 4.1 | property-tests-terrain (heightfield.ts, heightfield.test.ts) | none | Rebuilt on top of the gallery engineer's remember option; added two tests; npx vitest run src/terrain/heightfield.test.ts (7 passed) |
+| 4.1 Two memos | Spec task execution 4.1 | property-tests-terrain (heightfield.ts, heightfield.test.ts) | none | Rebuilt on top of the gallery agent's remember option; added two tests; npx vitest run src/terrain/heightfield.test.ts (7 passed) |
 | 4.2 TerrainSync and onlyShapeChanged | Spec task execution 4.2 | none (src/app is not matched) | none | npx vitest run src/app/sculptSync.test.ts (10 passed) |
 | 4.3 Thumbnail caches | Spec task execution 4.3 | none | none | thumbKey in thumbnails.ts; stillKey in the gallery's gallery.ts, with sampleThumbnails.ts keyed by it once those files existed; tests in appLogic.test.ts and gallery.test.ts; the generation-caller grep; vitest src/app |
 | 4.4 render-test shape keys | Spec task execution 4.4; shaders.md (fileMatch src/render/**) | none (renderTest.ts is not under src/render/shaders, so shader-smoke does not fire) | Chrome DevTools MCP: navigate to render-test.html#preset=mesa&terraces=6 and #preset=peaks&rough=2, take_screenshot, list_console_messages, evaluate_script for window.__cairn.stats on #bench | node scripts/smoke.mjs for mesa terraces, peaks rough and smooth, from low and high views plus small finals (all opened); #bench comparison 8.06 vs 8.8 ms |
 | 5.1 Engine: one rebuild per frame | Spec task execution 5.1 | none | Chrome DevTools MCP: navigate to localhost:5173, evaluate_script window.__cairn.heights(), list_console_messages | typecheck; vitest; smoke index.html; the full e2e later (153 passed) |
 | 6.1 withShape and app rules | Spec task execution 6.1 | none | none | withShape added; withTerrainSeed kept for Randomize; appLogic tests; npx vitest run src/app (40 passed) |
-| 7.1 UI types, formatters, App wiring, lab mocks | Spec task execution 7.1 | none | none | Additive edits to the shared types.ts, App.tsx and lab files (re-read before each); formatter tests; typecheck (only the gallery engineer's in-progress errors at that moment, clean later) |
+| 7.1 UI types, formatters, App wiring, lab mocks | Spec task execution 7.1 | none | none | Additive edits to the shared types.ts, App.tsx and lab files (re-read before each); formatter tests; typecheck (only the gallery agent's in-progress errors at that moment, clean later) |
 | 7.2 The Shape page | Spec task execution 7.2; look.md (auto: styling and controls) | none | Chrome DevTools MCP: resize_page to 1093x551, 1280x630, 1440x900 and 700x900; click sculpt-tab-shape; take_screenshot; evaluate_script for rack scroll and label/readout boxes | smoke.mjs layout probes at seven sizes plus 700x900 and ui-lab, all PNGs opened; Sculpt body heights confirmed unchanged |
 | 8.1 Real-GPU e2e checks | Spec task execution 8.1 | none | Chrome DevTools MCP for interactive debugging; Kiro would run npm run e2e in its terminal | shapeChecks section plus rackPageChecks extension; section-only runner (20/20); full npm run e2e: the first run exposed 2 atmosphere locator failures caused by the second paged slab, fixed; second run 153/153 |
 | 9.1 Docs (cut line A) | Spec task execution 9.1; steering edits to tech.md, structure.md, product.md | spec-readme-on-save (requirements.md saved), which runs node scripts/readme-features.mjs | none | architecture.md, tech.md, structure.md, product.md, README edits; node scripts/readme-features.mjs then --check exit 0; npm test; npm run build (159.18 kB gzipped) |
@@ -155,13 +156,13 @@ Spec: `.kiro/specs/terrain-shaping/`. Built by Claude Code in parallel with the 
 | 10.2 Erosion slider | Spec task execution 10.2; look.md | none | Chrome DevTools MCP: navigate to render-test.html#preset=canyon&erosion=1, take_screenshot; evaluate_script on #bench at every maximum; app screenshots at 1093x551 and 1280x630 | Erosion slider added; smokes and before/after finals of canyon, mesa and peaks opened; #bench for every preset plain and at max; cold heightmapMs per preset |
 | 10.3 Erosion e2e | Spec task execution 10.3 | none | as 8.1 | Erosion drag fps, eroded link and max-shape link checks; shape-erosion added to the probes and the reach list; section run 20/20; full run 153/153 (Erosion drag 33.1 fps) |
 | 10.4 Erosion docs | Spec task execution 10.4 | spec-readme-on-save (requirements.md R2.5 and R6 hint texts edited) | none | Docs written together with 9.1; design.md Implementation notes and the tasks.md notes; readme-features --check exit 0; final typecheck, CI=true npm test (323 passed) and build |
-| 11.1 Gallery sample refresh (not done) | Spec task execution 11.1 (not run) | would be property-tests-scene (src/scene/samples.ts) | would be Chrome DevTools MCP to time the shaped samples' renders | Nothing; left unticked because the other engineer was still writing samples.ts and its stills |
+| 11.1 Gallery sample refresh (not done) | Spec task execution 11.1 (not run) | would be property-tests-scene (src/scene/samples.ts) | would be Chrome DevTools MCP to time the shaped samples' renders | Nothing; left unticked because the parallel gallery agent was still writing samples.ts and its stills |
 
 ### Sample gallery (Nov 29)
 
 Spec: `.kiro/specs/sample-gallery/`. Built by Claude Code in parallel with terrain shaping, checked by the same three verifiers.
 
-| Step | Kiro tool | Hooks that would fire | MCP (Chrome DevTools) | What ran |
+| Step | Kiro tool | Hooks that would fire | MCP calls that would cover it (not run) | What ran |
 | --- | --- | --- | --- | --- |
 | 0.1 Baseline | Spec task execution (sample-gallery tasks.md 0.1); steering product.md, tech.md, structure.md (always) | none (no source saved) | Chrome DevTools MCP: navigate the built app at 127.0.0.1:4173 and read performance.now() at window.__cairn.ready; take_screenshot | npm run build (152.36 kB gz); vite preview; 6 runs of node scripts/smoke.mjs --url http://127.0.0.1:4173/ --settle 0 --eval performance.now() (4098-4634 ms), shots opened. e2e baseline count (113) taken from the orchestrator's run, not re-run by me |
 | 1.1 Sample data | Spec task execution (1.1); steering product/tech/structure | property-tests-scene (on saving src/scene/defaults.ts, samples.ts, samples.test.ts: npx vitest run src/scene) | none (pure Node code) | Wrote src/scene/samples.ts and samples.test.ts (14 tests) and exported deepFreeze; npx vitest run src/scene/samples.test.ts; npm run typecheck |
@@ -186,3 +187,5 @@ Spec: `.kiro/specs/sample-gallery/`. Built by Claude Code in parallel with terra
 | Triage the 17 verification findings with evidence | Spec task review; steering `tech.md` (test map) | Kiro, session 18 |
 | Browser checks through MCP | Chrome DevTools MCP (`.kiro/settings/mcp.json`) | Kiro, session 19: the server did not start (needs Node 20.19+, machine has 20.12.1) |
 | README, architecture, steering, screenshot | Vibe coding; steering `tech.md`, `submission.md`; hook `spec-readme` command | Kiro, session 20 |
+| terrain-shaping 11.1: terraced and eroded gallery samples | Spec task execution (`terrain-shaping/tasks.md` 11.1); hook `property-tests-scene` would fire on `src/scene/samples.ts` | Kiro, session 21 |
+| Loading placeholder in `index.html`; brush-dab timing test | Vibe coding, steered by `look.md` and `tech.md` (budgets) | Kiro, session 21 |

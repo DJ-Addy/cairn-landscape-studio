@@ -6,6 +6,14 @@ ray-traced render resolve pass by pass. No install, no login, no server.
 **Live demo:** https://dj-addy.github.io/cairn-landscape-studio/ (tested in desktop Chrome;
 a shared link also opens on a phone).
 
+**Built with Kiro.** Ten specs in [`.kiro/specs/`](.kiro/specs/), steering in
+[`.kiro/steering/`](.kiro/steering/), hooks in [`.kiro/hooks/`](.kiro/hooks/) and the MCP config in
+[`.kiro/settings/mcp.json`](.kiro/settings/mcp.json). Kiro CLI wrote the four newest specs, reviewed
+specs and steering, fixed its own blind spot through steering, triaged the verification
+findings, and wrote docs and code; its sessions are in [`docs/kiro-sessions/`](docs/kiro-sessions/)
+and [`KIRO_LOG.md`](KIRO_LOG.md). Claude Code wrote most of the application code; the split is
+stated plainly in [How Kiro was used](#how-kiro-was-used) and [`KIRO_TOOLS.md`](KIRO_TOOLS.md).
+
 ![The Cairn studio: the sample gallery strip with six loaded thumbnails across the top, terrain and sculpt racks on the left with Land/Objects and Brush/Shape switches, the live preview in the middle showing mountain spires reflected in water, and sky dome with Sun/Air switch, view and Render controls on the right](docs/screenshot.png)
 
 The default scene, rendered by Cairn at 1280 x 720 (32 samples per pixel, about 4 s on an
@@ -329,10 +337,12 @@ the steering docs and the existing specs for consistency, ran the property tests
 new specs (sample gallery, primitive objects, atmosphere, terrain shaping) in spec mode, fixed
 the steering with a "Where tests live" table, and began revising the atmosphere spec from an
 independent review (session 13 stopped when the monthly usage limit was reached). The
-`spec-readme` hook fired during sessions 8 and 13 and updated the README feature list. When the
-limit lifted on Nov 30, Kiro (sessions 17–20) verified the gallery and terrain-shaping fixes
-against their tests, triaged all 17 verification findings with evidence, and updated this
-README, the architecture doc, the steering and the screenshot. Session 19 tried the Chrome
+README feature list was regenerated within a second of Kiro saving a `requirements.md` in
+sessions 8 and 13, most likely by the `spec-readme` hook (the transcripts do not log hook runs). When the
+limit lifted on Nov 30, Kiro (sessions 17–21) verified the gallery and terrain-shaping fixes
+against their tests, triaged all 17 verification findings with evidence, updated this README,
+the architecture doc, the steering and the screenshot, and wrote shipped code: two shaped
+gallery samples, the loading placeholder and a brush timing test. Session 19 tried the Chrome
 DevTools MCP server, which would not start on Node 20.12.1.
 
 **What Claude Code did:** Claude Code (Anthropic's coding agent) wrote the first version of the
@@ -340,7 +350,10 @@ application code, all tests and scripts, and the initial `.kiro` specs, steering
 config (Nov 27–28, commits a745b83 and 49e9269). After the Kiro usage limit was reached on Nov
 28, Claude Code also built all four parity features (atmosphere, primitive objects, sample
 gallery, terrain shaping) from the specs Kiro wrote, following the same steering and running
-the same hooks by hand.
+the same hooks by hand. Claude Code also revised the objects, sample-gallery and terrain-shaping
+specs from the independent review (commit 86d81ae), because Kiro's own revision sessions were
+stopped by the limit. Commits whose subject starts with "Kiro:" hold Kiro's session output and
+were committed by Claude Code, so they carry a Claude Code co-author line too.
 
 The Kiro tools in play for every step:
 

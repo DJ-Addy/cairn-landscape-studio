@@ -22,28 +22,19 @@ of what happened.
 _Plan: register on Devpost, create the public repo with its license, start the Kiro project,
 write the steering docs, request Kiro credits._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+No work in this repository yet and no Kiro sessions (the repository was created on Nov 27).
 
 ## Thu Nov 26, 2026
 
 _Plan: six specs, the app shell, the terrain generator and its property tests._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+No work in this repository yet and no Kiro sessions (the repository was created on Nov 27).
 
 ## Fri Nov 27, 2026
 
 _Plan: preview shader: ray-marched terrain, sky, sun and an orbit camera._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+No Kiro sessions. Claude Code started the repository in the evening and wrote the first version of the app and the first `.kiro` specs, steering, hooks and MCP config (first commit a745b83, early on Nov 28).
 
 ## Sat Nov 28, 2026
 
@@ -143,9 +134,10 @@ https://dj-addy.github.io/cairn-landscape-studio/ before these sessions.
    unchanged. Result described under "Where Kiro went wrong" above.
 8. **Sample gallery spec** ([transcript](docs/kiro-sessions/08-gallery-spec.txt)). Spec mode.
    Kiro wrote `.kiro/specs/sample-gallery/` (requirements in EARS form, design, a 7-task plan) for
-   the PRD's first stretch item. When it saved `requirements.md`, the `spec-readme` hook ran
-   `scripts/readme-features.mjs` and added the gallery to the README feature list. The session
-   could not run commands itself, so the README change came from the hook.
+   the PRD's first stretch item. About 0.2 s after it saved `requirements.md`, the README
+   feature list was regenerated with the gallery added. The session could not run commands and
+   its transcript shows no README edit, so the `spec-readme` hook is the likely cause; the
+   transcript does not log hook runs, so this is inferred rather than shown.
 9. to 11. **Objects, atmosphere and terrain-shaping specs**
    ([09](docs/kiro-sessions/09-objects-spec.txt), [10](docs/kiro-sessions/10-atmosphere-spec.txt),
    [11](docs/kiro-sessions/11-terrain-shaping-spec.txt)). Spec mode, three sessions run in
@@ -155,8 +147,9 @@ https://dj-addy.github.io/cairn-landscape-studio/ before these sessions.
    objects and terrain-shaping specs were complete; atmosphere had no `tasks.md`. Kiro added a
    `.config.kiro` file to each new spec folder.
 12. **Atmosphere tasks, resumed** ([transcript](docs/kiro-sessions/12-atmosphere-tasks.txt)).
-    Resuming the atmosphere session with `--resume-id` was throttled again and timed out with no
-    output.
+    Resuming the atmosphere session with `--resume-id` ran until the 20-minute timeout and ended
+    with "Internal error (code -32603): server shut down unexpectedly"; a one-line test request
+    soon after was refused with "The request was throttled by the service".
 13. to 16. **Spec revisions from an independent review**
     ([13](docs/kiro-sessions/13-atmosphere-revision.txt) to
     [16](docs/kiro-sessions/16-terrain-shaping-revision.txt)). Claude Code review agents checked
@@ -192,7 +185,8 @@ repo's hooks and MCP config load, and `run_command` trusted so it could run the 
 
 - **Specced:** no new specs. Kiro kept the task ticks and the status table for the gallery and
   terrain-shaping findings truthful.
-- **Vibe-coded:** documentation only (session 20).
+- **Vibe-coded:** documentation (session 20), and in session 21 two shaped gallery samples, the
+  loading placeholder and a timing test.
 - **A prompt that worked:** session 18: "for each finding id … decide whether it is fixed in the
   current code, citing the file and line or the test that proves it. Fix every finding that is
   still open … append a section 'Status on Nov 30' … with one line per finding". Kiro checked
@@ -222,6 +216,13 @@ repo's hooks and MCP config load, and `run_command` trusted so it could run the 
     and "How Kiro was used" sections, recorded the MCP server's Node requirement, fixed the
     stale numbers in `docs/architecture.md` and `.kiro/steering/submission.md`, and ran the
     README check, typecheck and tests.
+21. **Kiro's first shipped code** ([transcript](docs/kiro-sessions/21-terraced-sample-placeholder-dab-test.txt)).
+    Kiro did terrain-shaping task 11.1 (Rust Plateau gets six terraces, Frost Table gets
+    erosion; finals in 5.5 s and 4.6 s), added the static loading placeholder in `index.html`
+    so a cold load is never blank, and added the brush-dab timing test (0.19 ms against 4 ms).
+    It ran typecheck, 325 unit tests, the build and all 163 e2e checks. Along the way it found
+    that `npm run smoke -- --page "…#final&w=…"` splits on `&` in the shell and switched to
+    calling `node scripts/smoke.mjs` directly. Commit fd393b3.
 
 ## Tue Dec 1, 2026
 
@@ -260,9 +261,14 @@ assets that were written outside Kiro or before the hackathon, and by what.
 - Claude Code (Anthropic's coding agent) wrote the first version of the application code, the
   tests and scripts, and the first `.kiro` specs, steering, hooks and MCP config (Nov 27 and 28,
   commits a745b83 and 49e9269). Kiro was then used for the sessions logged above.
-- Kiro CLI's monthly usage limit was reached on Nov 28 and resets on Dec 28, after the
-  deadline, so the parity features (atmosphere, primitive objects, sample gallery, terrain
-  shaping) were implemented by Claude Code from the specs Kiro wrote. [`KIRO_TOOLS.md`](KIRO_TOOLS.md)
+- Kiro CLI's monthly usage limit was reached on Nov 28 and, at the time, was not expected to
+  lift before the deadline, so the parity features (atmosphere, primitive objects, sample
+  gallery, terrain shaping) were implemented by Claude Code from the specs Kiro wrote. Claude
+  Code also revised the objects, sample-gallery and terrain-shaping specs from the review
+  (commit 86d81ae), because Kiro's own revision sessions were stopped by the limit. The limit
+  lifted on Nov 30 (the monthly reset) and Kiro was used again from session 17.
+- Commits whose subject starts with "Kiro:" contain Kiro's session output, committed by Claude
+  Code, which is why they also carry a Claude Code co-author line. [`KIRO_TOOLS.md`](KIRO_TOOLS.md)
   maps every step to the Kiro feature that would run it and records what actually ran.
 - Fonts: Saira and Michroma (SIL Open Font License 1.1), bundled from the @fontsource npm
   packages. No other third-party assets.
