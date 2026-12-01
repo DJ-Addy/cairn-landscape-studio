@@ -34,6 +34,14 @@ import {
   OBJECT_LIFT_MIN,
   OBJECT_SIZE_MAX,
   OBJECT_SIZE_MIN,
+  SHAPE_EROSION_MAX,
+  SHAPE_EROSION_MIN,
+  SHAPE_ROUGHNESS_MAX,
+  SHAPE_ROUGHNESS_MIN,
+  SHAPE_TERRACE_STRENGTH_MAX,
+  SHAPE_TERRACE_STRENGTH_MIN,
+  SHAPE_TERRACES_MAX,
+  SHAPE_TERRACES_MIN,
   SUN_ELEVATION_MAX,
   SUN_ELEVATION_MIN,
   WATER_LEVEL_MAX,
@@ -49,7 +57,7 @@ import {
   type Scene,
 } from './types';
 import { strokeWork } from '../terrain/brush';
-import { DEFAULT_ATMOSPHERE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_SHAPE } from './defaults';
 import { MAX_STROKE_POINTS, MAX_STROKE_WORK, normalizeScene } from './validate';
 
 /** Values of the wrong kind for any field. */
@@ -99,6 +107,20 @@ const rawAtmosphere = fc.record(
   { requiredKeys: [] },
 );
 
+/** A shape value: near its range (and the integers in it), a little outside, or any double. */
+const rawShapeValue = (lo: number, hi: number): fc.Arbitrary<unknown> => loose(fc.oneof(nearDouble(lo - 1, hi + 1), anyDouble));
+
+/** Wild terrain shapes: any field missing, of the wrong type (-0 through wildValue) or out of range. */
+const rawShape = fc.record(
+  {
+    roughness: rawShapeValue(SHAPE_ROUGHNESS_MIN, SHAPE_ROUGHNESS_MAX),
+    erosion: rawShapeValue(SHAPE_EROSION_MIN, SHAPE_EROSION_MAX),
+    terraces: rawShapeValue(SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX),
+    terraceStrength: rawShapeValue(SHAPE_TERRACE_STRENGTH_MIN, SHAPE_TERRACE_STRENGTH_MAX),
+  },
+  { requiredKeys: [] },
+);
+
 /**
  * Wild objects: any key missing or of the wrong type, an unknown kind or material, numbers just
  * outside their ranges or any double, and sometimes a key no object has.
@@ -130,6 +152,7 @@ export const arbRawScene: fc.Arbitrary<unknown> = fc.oneof(
               seed: loose(fc.oneof(fc.integer({ min: -(2 ** 33), max: 2 ** 33 }), anyDouble)),
               preset: loose(fc.constantFrom(...TERRAIN_PRESET_IDS, 'volcano')),
               strokes: loose(fc.array(fc.oneof(rawStroke, wildValue), { maxLength: 5 })),
+              shape: loose(rawShape),
             },
             { requiredKeys: [] },
           ),
@@ -198,6 +221,25 @@ const plausibleAtmosphere = fc.oneof(
   },
 );
 
+/**
+ * Plausible shapes: absent (an older link), the neutral default (left out of the link), or set,
+ * each field sometimes at its default so mixed blocks are covered too. Values a slider can reach,
+ * a little either side of the range, and off the grid.
+ */
+const plausibleShape = fc.oneof(
+  { weight: 1, arbitrary: fc.constant(undefined) },
+  { weight: 1, arbitrary: fc.constant(DEFAULT_SHAPE) },
+  {
+    weight: 4,
+    arbitrary: fc.record({
+      roughness: fc.oneof(nearDouble(-0.1, 2.1), fc.constant(DEFAULT_SHAPE.roughness)),
+      erosion: fc.oneof(nearDouble(-0.1, 1.1), fc.constant(DEFAULT_SHAPE.erosion)),
+      terraces: fc.oneof(nearDouble(-1, 13), fc.constant(DEFAULT_SHAPE.terraces)),
+      terraceStrength: fc.oneof(nearDouble(-0.1, 1.1), fc.constant(DEFAULT_SHAPE.terraceStrength)),
+    }),
+  },
+);
+
 /** Objects a user can place, of every kind and material, some values a little out of range. */
 const plausibleObject = fc.record({
   kind: fc.constantFrom(...OBJECT_KINDS),
@@ -222,6 +264,7 @@ const plausibleRawScene = fc.record({
     seed: fc.oneof(fc.integer({ min: 0, max: 0xffffffff }), fc.double({ min: -1e10, max: 1e10, noNaN: true })),
     preset: fc.constantFrom(...TERRAIN_PRESET_IDS),
     strokes: fc.array(plausibleStroke, { maxLength: 6 }),
+    shape: plausibleShape,
   }),
   sky: fc.record({
     preset: fc.constantFrom(...SKY_PRESET_IDS),
@@ -263,6 +306,17 @@ export function sceneProblems(s: Scene): string[] {
   check(keys(s) === 'camera,material,objects,sky,terrain,v,water', `scene keys ${keys(s)}`);
 
   const t = s.terrain;
+  check(keys(t) === 'preset,seed,shape,strokes', `terrain keys ${keys(t)}`);
+  const shape = t.shape;
+  if (typeof shape === 'object' && shape !== null) {
+    check(keys(shape) === 'erosion,roughness,terraceStrength,terraces', `shape keys ${keys(shape)}`);
+    num(shape.roughness, SHAPE_ROUGHNESS_MIN, SHAPE_ROUGHNESS_MAX, 100, 'shape roughness');
+    num(shape.erosion, SHAPE_EROSION_MIN, SHAPE_EROSION_MAX, 100, 'shape erosion');
+    num(shape.terraces, SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX, 1, 'shape terraces');
+    num(shape.terraceStrength, SHAPE_TERRACE_STRENGTH_MIN, SHAPE_TERRACE_STRENGTH_MAX, 100, 'shape terraceStrength');
+  } else {
+    check(false, 'shape missing');
+  }
   check(Number.isInteger(t.seed) && t.seed >= 0 && t.seed <= 0xffffffff && !Object.is(t.seed, -0), `seed = ${t.seed}`);
   check(TERRAIN_PRESET_IDS.includes(t.preset), `terrain preset ${t.preset}`);
   check(Array.isArray(t.strokes), 'strokes not an array');

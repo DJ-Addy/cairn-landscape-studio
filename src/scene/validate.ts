@@ -35,12 +35,20 @@ import {
   OBJECT_LIFT_MIN,
   OBJECT_SIZE_MAX,
   OBJECT_SIZE_MIN,
+  SHAPE_EROSION_MAX,
+  SHAPE_EROSION_MIN,
+  SHAPE_ROUGHNESS_MAX,
+  SHAPE_ROUGHNESS_MIN,
+  SHAPE_TERRACE_STRENGTH_MAX,
+  SHAPE_TERRACE_STRENGTH_MIN,
+  SHAPE_TERRACES_MAX,
+  SHAPE_TERRACES_MIN,
   SUN_ELEVATION_MAX,
   SUN_ELEVATION_MIN,
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from './constants';
-import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE, DEFAULT_SHAPE } from './defaults';
 import { clamp } from './math';
 import {
   BRUSH_MODES,
@@ -57,6 +65,7 @@ import {
   type Scene,
   type SceneObject,
   type SkyState,
+  type TerrainShapeState,
   type TerrainState,
   type WaterState,
 } from './types';
@@ -84,7 +93,7 @@ export const MAX_STROKE_WORK = 20_000_000;
 const ANGLE_STEPS = 10; // 0.1 degree
 const UNIT_STEPS = 1000; // haze, atmosphere, water level, camera distance, object u, v, lift, size: 0.001
 const FOV_STEPS = 10; // 0.1 degree
-const STRENGTH_STEPS = 100; // 0.01
+const STRENGTH_STEPS = 100; // 0.01: brush strength, terrain shape
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -168,7 +177,45 @@ function normalizeTerrain(x: unknown): TerrainState {
     seed: isFiniteNumber(t.seed) ? t.seed >>> 0 : d.seed,
     preset: memberOf(t.preset, TERRAIN_PRESET_IDS, d.preset),
     strokes: capStrokes(strokes),
+    // Last, so seed, preset and strokes keep their link byte order (and a default shape is left out).
+    shape: normalizeShape(t.shape),
   };
+}
+
+/**
+ * The terrain shape from anything: each missing or non-finite field falls back to DEFAULT_SHAPE,
+ * then every field is clamped to its range, roughness, erosion and Flatten snapped to 0.01 and
+ * terraces rounded to an integer, never -0. Exported for the app's Shape edits (withShape), so
+ * the in-memory scene is always on the link grid. Always a fresh object.
+ */
+export function normalizeShape(x: unknown): TerrainShapeState {
+  const s = recordOrEmpty(x);
+  const d = DEFAULT_SHAPE;
+  return {
+    roughness: gridNumber(s.roughness, d.roughness, SHAPE_ROUGHNESS_MIN, SHAPE_ROUGHNESS_MAX, STRENGTH_STEPS),
+    erosion: gridNumber(s.erosion, d.erosion, SHAPE_EROSION_MIN, SHAPE_EROSION_MAX, STRENGTH_STEPS),
+    terraces: isFiniteNumber(s.terraces)
+      ? noNegZero(clamp(Math.round(s.terraces), SHAPE_TERRACES_MIN, SHAPE_TERRACES_MAX))
+      : d.terraces,
+    terraceStrength: gridNumber(
+      s.terraceStrength,
+      d.terraceStrength,
+      SHAPE_TERRACE_STRENGTH_MIN,
+      SHAPE_TERRACE_STRENGTH_MAX,
+      STRENGTH_STEPS,
+    ),
+  };
+}
+
+/** True when a shape is DEFAULT_SHAPE field for field (the share link then leaves it out). */
+export function isDefaultShape(s: TerrainShapeState): boolean {
+  const d = DEFAULT_SHAPE;
+  return (
+    s.roughness === d.roughness &&
+    s.erosion === d.erosion &&
+    s.terraces === d.terraces &&
+    s.terraceStrength === d.terraceStrength
+  );
 }
 
 /** Missing or unreadable values fall back to DEFAULT_ATMOSPHERE, one field at a time. */

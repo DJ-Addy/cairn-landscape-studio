@@ -36,6 +36,24 @@
  * Escape during a drag end it, the keyboard focus stays in the Objects slab, picking agrees with
  * the silhouettes the GPU draws, an objects program that cannot be built leaves the preview at
  * rest, and a render that waits for its program shows the frozen preview with its clock running.
+ *
+ * And the terrain-shaping spec: the Sculpt slab's Brush | Shape switch, a Roughness drag that is
+ * one undo step (Undo restores the heightmap exactly), a shaped, eroded and sculpted link
+ * reopening the same heightmap within 3 s (and in the phone viewer, which has no Shape controls),
+ * a link with every Shape control at its maximum ready within 3 s, a preset pick resetting the
+ * shape, Randomize keeping it, Flatten waiting for Terraces, a tool key bringing the Brush page
+ * back, the preview frame rate while Roughness (30 fps) and Erosion (20 fps) are dragged, and
+ * both Sculpt pages fitting the rack at seven sizes with the Shape labels clear of their readouts.
+ * And the sample gallery, last (every earlier context is a returning visitor with the strip hidden,
+ * asReturningVisitors): the Samples button and the strip, opening a sample (one undo step, its name,
+ * the lit tile), Undo, Redo and reopening, Escape's order with a render, the strip at five laptop
+ * sizes and seven stacked ones, the first visit and its key, Dismiss, link arrivals, a storage that
+ * throws, the phone viewer and a sample's link on a phone, the six thumbnails (distinct stills, the
+ * live canvas untouched), an orbit at 30 fps with no still drawn, and no request off the origin.
+ * And the gallery's verification round: opening a sample clears the object selection, what a
+ * screen reader meets in the strip, the keyboard focus ring inside the tile row, whole captions,
+ * a switch to the phone viewer and back, a render pressed at once on a first visit, and on a cold
+ * shader cache (a browser of its own) every tile showing a still within 5 s of the first lit frame.
  * Image checks live in scripts/e2e-image.mjs.
  *
  * Usage: node scripts/e2e.mjs [--headed] [--shots]   (--shots saves screenshots to shots/e2e-*.png)
@@ -1059,7 +1077,21 @@ async function layoutChecks(browser, base) {
         };
       });
       const reach = {};
-      const ids = ['terrain-preset-mesa', 'tool-raise', 'material-sandstone', 'water-level', 'sky-dome', 'haze', 'reset-view', 'preview-scale', 'render'];
+      const ids = [
+        'terrain-preset-mesa',
+        'tool-raise',
+        'shape-roughness',
+        'shape-erosion',
+        'shape-terraces',
+        'shape-terrace-strength',
+        'material-sandstone',
+        'water-level',
+        'sky-dome',
+        'haze',
+        'reset-view',
+        'preview-scale',
+        'render',
+      ];
       for (const id of ids) {
         reach[id] = await page.evaluate((testId) => {
           const el = document.querySelector(`[data-testid="${testId}"]`);
@@ -1084,15 +1116,27 @@ async function layoutChecks(browser, base) {
         { ...lay, reach },
       );
       // The stacked editor shows both Sky & light pages without their switch, so a screen
-      // reader must meet two named groups there, never tab panels whose tabs are missing.
-      const aria = await page.locator('.slab--paged').ariaSnapshot();
-      const refs = await page.evaluate(() =>
-        [...document.querySelectorAll('.slab--paged [aria-labelledby], .slab--paged [aria-controls]')].map((el) => el.getAttribute('role')),
-      );
+      // reader must meet two named groups there, never tab panels whose tabs are missing. The
+      // Sculpt slab is paged too (terrain-shaping): the same holds for its Brush and Shape pages.
+      const pagedAria = async (slab) => {
+        const aria = await page.locator(slab).ariaSnapshot();
+        const refs = await page.evaluate(
+          (sel) => [...document.querySelectorAll(`${sel} [aria-labelledby], ${sel} [aria-controls]`)].map((el) => el.getAttribute('role')),
+          slab,
+        );
+        return { aria, refs };
+      };
+      const sky = await pagedAria('.rack--right .slab--paged');
       check(
         '700 x 900 stacked editor: Sky & light shows its Sun and Air pages as named groups, with no tabs or tab panels',
-        /group "Sun"/.test(aria) && /group "Air"/.test(aria) && !/- tab(list|panel)?\b/.test(aria) && refs.length === 0,
-        { aria, refs },
+        /group "Sun"/.test(sky.aria) && /group "Air"/.test(sky.aria) && !/- tab(list|panel)?\b/.test(sky.aria) && sky.refs.length === 0,
+        sky,
+      );
+      const sculpt = await pagedAria('.slab--sculpt');
+      check(
+        '700 x 900 stacked editor: Sculpt shows its Brush and Shape pages as named groups, with no tabs or tab panels',
+        /group "Brush"/.test(sculpt.aria) && /group "Shape"/.test(sculpt.aria) && !/- tab(list|panel)?\b/.test(sculpt.aria) && sculpt.refs.length === 0,
+        sculpt,
       );
       if (SHOTS) {
         await page.evaluate(() => document.querySelector('.studio').scrollTo({ top: 0, behavior: 'instant' }));
@@ -1167,13 +1211,38 @@ function probeHeads() {
 }
 
 /**
- * 23. Both Sky & light pages fit the rack at six laptop sizes (atmosphere spec R3.2), and
- * every slab title stays on one line in its head (the 244 px racks at 1100 px wide and under).
+ * In the page: the Sculpt slab's height, and for each Shape slider how far its label reaches
+ * past the left edge of its readout (positive means they overlap).
+ */
+function probeSculpt() {
+  const slab = document.querySelector('.slab--sculpt');
+  const overlap = Object.fromEntries(
+    [...document.querySelectorAll('.slab--sculpt .page[data-page="shape"] .slider')].map((el) => {
+      const label = el.querySelector('label').getBoundingClientRect();
+      const value = el.querySelector('.slider__value').getBoundingClientRect();
+      return [el.querySelector('input').dataset.testid, Math.round(label.right - value.left)];
+    }),
+  );
+  return { height: slab ? slab.getBoundingClientRect().height : 0, overlap };
+}
+
+const SCULPT_TABS = ['sculpt-tab-brush', 'sculpt-tab-shape'];
+const SHAPE_IDS = ['shape-roughness', 'shape-erosion', 'shape-terraces', 'shape-terrace-strength'];
+
+/**
+ * 23. Both Sky & light pages (atmosphere spec R3.2) and both Sculpt pages (terrain-shaping
+ * R4.5) fit the rack at seven sizes, with the Sculpt slab as tall on either page and every Shape
+ * label clear of its readout, and every slab title stays on one line in its head (the 244 px
+ * racks at 1100 px wide and under).
  */
 async function rackPageChecks(browser, base) {
+  // The tools are on the Brush page, so they leave the probe while the Shape page shows.
+  const coreOnShape = CORE_IDS.filter((id) => !id.startsWith('tool-'));
   const pages = [
     ['sky-tab-sun', ['sky-dome', 'sun-readout']],
     ['sky-tab-air', ['haze', 'clouds', 'cloud-height', 'fog', 'fog-height']],
+    ['sculpt-tab-brush', [...SCULPT_TABS, 'tool-raise', 'brush-size', 'brush-strength']],
+    ['sculpt-tab-shape', [...SCULPT_TABS, ...SHAPE_IDS]],
   ];
   for (const [width, height] of [
     [1280, 900],
@@ -1182,17 +1251,20 @@ async function rackPageChecks(browser, base) {
     [1280, 541],
     [1093, 551],
     [1024, 768],
+    [1440, 900],
   ]) {
     const { ctx, page, ok } = await openApp(browser, base, `rack-${width}x${height}`, { viewport: { width, height } });
     if (ok) {
       await page.waitForTimeout(200);
       const result = {};
       const heads = {};
+      const sculpt = {};
       for (const [tab, ids] of pages) {
         await page.getByTestId(tab).click();
         await page.mouse.move(5, 5);
-        result[tab] = await page.evaluate(probeLayout, [...CORE_IDS, ...ids]);
+        result[tab] = await page.evaluate(probeLayout, [...(tab === 'sculpt-tab-shape' ? coreOnShape : CORE_IDS), ...ids]);
         heads[tab] = await page.evaluate(probeHeads);
+        if (tab.startsWith('sculpt-')) sculpt[tab] = await page.evaluate(probeSculpt);
       }
       const bad = Object.values(result).flatMap((r) => [
         ...(r.viewer ? ['phone viewer'] : []),
@@ -1206,8 +1278,13 @@ async function rackPageChecks(browser, base) {
         .filter((h) => h.lines !== 1 || h.spill > 0)
         .map((h) => `${h.title}: ${h.lines} lines, ${h.spill} px out of its head`);
       if (badHeads.length) bad.push(...new Set(badHeads));
+      const [brushSlab, shapeSlab] = [sculpt['sculpt-tab-brush'], sculpt['sculpt-tab-shape']];
+      if (!brushSlab || !shapeSlab || Math.abs(brushSlab.height - shapeSlab.height) > 1) {
+        bad.push(`Sculpt slab ${brushSlab?.height} px on Brush, ${shapeSlab?.height} px on Shape`);
+      }
+      for (const [id, over] of Object.entries(shapeSlab?.overlap ?? {})) if (over > -2) bad.push(`${id}: label reaches its readout (${over} px)`);
       check(
-        `${width} x ${height}: both Sky & light pages fit the rack, with the core controls and Render on screen and unobstructed, and every slab title on one line`,
+        `${width} x ${height}: both Sky & light pages and both Sculpt pages fit the rack, with the core controls and Render on screen and unobstructed, the Sculpt slab as tall on either page, the Shape labels clear of their readouts, and every slab title on one line`,
         bad.length === 0,
         bad.length ? { bad } : { racks: result['sky-tab-air'].racks },
       );
@@ -1282,10 +1359,10 @@ async function atmosphereChecks(browser, base) {
   await tid('sky-tab-air').click();
   const airPage = await shown(['sky-dome', ...AIR_IDS]);
   const selected = await page.evaluate(() =>
-    [...document.querySelectorAll('.slab--paged [role="tab"]')].map((t) => `${t.dataset.testid}:${t.getAttribute('aria-selected')}`),
+    [...document.querySelectorAll('.rack--right .slab--paged [role="tab"]')].map((t) => `${t.dataset.testid}:${t.getAttribute('aria-selected')}`),
   );
   // What a screen reader meets: a tab list with Air selected and exactly one panel, Air's.
-  const aria = await page.locator('.slab--paged').ariaSnapshot();
+  const aria = await page.locator('.rack--right .slab--paged').ariaSnapshot();
   const panels = aria.match(/tabpanel "[^"]*"/g) ?? [];
   check(
     'Sky & light opens on the Sun page; the Air switch shows Haze, Clouds, Cloud height, Fog and Fog height instead of the dome',
@@ -2326,6 +2403,1084 @@ async function objectRoundChecks(browser, links) {
   await holdCtx.close();
 }
 
+// ------------------------------------------------------------------ terrain shaping
+
+/**
+ * Preview frames drawn per second while trusted mouse moves sweep a slider's thumb back and
+ * forth inside its track (every move changes the value, so every frame has a new terrain).
+ */
+async function streamSliderFps(page, testId, ms = 2000) {
+  const box = await page.getByTestId(testId).boundingBox();
+  const cy = box.y + box.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  await page.mouse.move(box.x + box.width * 0.5, cy);
+  await page.mouse.down();
+  const s0 = await page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now() }));
+  const sent = [];
+  const end = Date.now() + ms;
+  for (let i = 0; Date.now() < end; i++) {
+    const x = box.x + box.width * (0.5 + 0.42 * Math.sin(i / 9));
+    sent.push(cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: cy, button: 'left', buttons: 1 }).catch(() => {}));
+    await new Promise((r) => setTimeout(r, 4));
+  }
+  const s1 = await page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now() }));
+  await Promise.all(sent);
+  await page.mouse.up();
+  await cdp.detach().catch(() => {});
+  return ((s1.f - s0.f) * 1000) / (s1.t - s0.t);
+}
+
+/**
+ * 26. Terrain shaping through the interface (1440 x 900, the default scene): the Shape page,
+ * one undo step per Roughness drag with the heightmap restored exactly, a shaped and sculpted
+ * link (a new page and the phone viewer), a preset pick resetting the shape, Randomize keeping
+ * it, Flatten waiting for Terraces, a tool key bringing the Brush page back, and the preview's
+ * frame rate while a Shape slider is dragged (terrain-shaping R4 to R6, R8.4, R9.4).
+ */
+async function shapeChecks(browser, base) {
+  const origin = base.replace(/\/$/, '');
+  const { ctx, page, ok } = await openApp(browser, base, 'shape', { viewport: { width: 1440, height: 900 } });
+  if (!check('shape: a fresh studio becomes ready', ok)) return ctx.close();
+  await ctx.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  const tid = (id) => page.getByTestId(id);
+  const scene = () => page.evaluate(() => window.__cairn.scene());
+  const heights = () => page.evaluate(() => window.__cairn.heights());
+  const activePage = () => page.evaluate(() => document.querySelector('.slab--sculpt .page.is-active')?.dataset.page ?? null);
+  const DEFAULT_SHAPE = await page.evaluate(async () => JSON.parse(JSON.stringify((await import('/src/scene/defaults.ts')).DEFAULT_SHAPE)));
+  await page.mouse.move(5, 5);
+
+  // (a) The Sculpt slab opens on Brush; Shape shows the sliders. One Roughness drag is one undo
+  // step: Undo restores the shape and the heightmap exactly, Redo brings both back.
+  const first = await activePage();
+  await tid('sculpt-tab-shape').click();
+  const shown = await page.evaluate(
+    (ids) => ids.map((id) => document.querySelector(`[data-testid="${id}"]`)?.checkVisibility({ visibilityProperty: true }) ?? false),
+    SHAPE_IDS,
+  );
+  check(
+    'the Sculpt slab opens on its Brush page, and the Shape switch shows Roughness, Erosion, Terraces and Flatten',
+    first === 'brush' && (await activePage()) === 'shape' && shown.every(Boolean),
+    { first, shown },
+  );
+  const s0 = await scene();
+  const h0 = await heights();
+  const rough = await tid('shape-roughness').boundingBox();
+  const ry = rough.y + rough.height / 2;
+  await page.mouse.move(rough.x + rough.width * 0.5, ry);
+  await page.mouse.down();
+  await page.mouse.move(rough.x + rough.width * 0.6, ry, { steps: 4 });
+  await page.waitForTimeout(1200); // a drag held still is still one gesture
+  await page.mouse.move(rough.x + rough.width * 0.82, ry, { steps: 6 });
+  await page.mouse.up();
+  const s1 = await scene();
+  const h1 = await heights();
+  await tid('undo').click();
+  const undone = await scene();
+  const hUndo = await heights();
+  await tid('redo').click();
+  const redone = await scene();
+  const hRedo = await heights();
+  check(
+    'one Roughness drag (held still midway) sharpens the terrain as one undo step: Undo restores the shape and the heightmap exactly, Redo brings them back, the camera never moves',
+    s1.terrain.shape.roughness > 1.3 &&
+      h1 !== h0 &&
+      deepEqual(s1.camera, s0.camera) &&
+      deepEqual(undone.terrain.shape, s0.terrain.shape) &&
+      hUndo === h0 &&
+      deepEqual(redone.terrain.shape, s1.terrain.shape) &&
+      hRedo === h1 &&
+      deepEqual(undone.camera, s0.camera),
+    { roughness: s1.terrain.shape.roughness, undone: undone.terrain.shape, h: [h0, h1, hUndo, hRedo] },
+  );
+
+  // (f) Flatten waits for Terraces: disabled at Off, enabled at 1.
+  const flattenOff = await tid('shape-terrace-strength').isDisabled();
+  await sliderKey(page, 'shape-terraces', 'ArrowRight');
+  await until(page, () => window.__cairn.scene().terrain.shape.terraces === 1);
+  const flattenOn = await tid('shape-terrace-strength').isDisabled();
+  check('Flatten is disabled while Terraces is Off and enabled at 1', flattenOff && !flattenOn, { flattenOff, flattenOn });
+
+  // (e) The preview keeps up while a Shape slider is dragged (R5.3: 30 fps with Erosion at 0).
+  const dragFps = await streamSliderFps(page, 'shape-roughness');
+  metrics.shapeDragFps = Math.round(dragFps * 10) / 10;
+  check(`the preview draws ${PREVIEW_FPS_BUDGET} fps or better while the Roughness slider is dragged`, dragFps >= PREVIEW_FPS_BUDGET, {
+    fps: metrics.shapeDragFps,
+  });
+
+  // With Erosion above 0 every frame of a Shape drag reruns the erosion pass: 20 fps or better (R5.3).
+  const erosionFps = await streamSliderFps(page, 'shape-erosion');
+  metrics.erosionDragFps = Math.round(erosionFps * 10) / 10;
+  check('the preview draws 20 fps or better while the Erosion slider is dragged', erosionFps >= 20, { fps: metrics.erosionDragFps });
+
+  // (b) Roughness about 1.4, Erosion about 0.5 and Terraces 6, one raise stroke on the shaped
+  // land, then the link: a new page reaches ready within 3 s with the same heightmap.
+  await sliderClick(page, 'shape-roughness', 0.7);
+  await sliderClick(page, 'shape-erosion', 0.5);
+  await sliderClick(page, 'shape-terraces', 0.5);
+  await until(page, () => window.__cairn.scene().terrain.shape.terraces === 6);
+  await tid('sculpt-tab-brush').click();
+  await tid('tool-raise').click();
+  const canvasBox = await page.locator('canvas').first().boundingBox();
+  const cx = canvasBox.x + canvasBox.width / 2;
+  const cy = canvasBox.y + canvasBox.height * 0.55;
+  const strokes0 = (await scene()).terrain.strokes.length;
+  await page.mouse.move(cx - 60, cy);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) await page.mouse.move(cx - 60 + i * 6, cy + Math.sin(i / 4) * 10);
+  await page.mouse.up();
+  const sculpted = await until(page, (n) => window.__cairn.scene().terrain.strokes.length === n + 1 && window.__cairn.scene(), strokes0);
+  await tid('tool-orbit').click();
+  const hAtCopy = await heights();
+  await tid('copy-link').click();
+  await page.waitForTimeout(200);
+  let link = await page.evaluate(() => navigator.clipboard.readText().catch(() => ''));
+  if (!link.includes('#scene=')) link = await page.evaluate(() => location.href);
+  const p2 = await ctx.newPage();
+  watchConsole(p2, 'shape-link');
+  const tOpen = Date.now();
+  await p2.goto(link, { waitUntil: 'load' });
+  const linkReady = await waitReady(p2);
+  const readyMs = Date.now() - tOpen;
+  metrics.shapedLinkReadyMs = readyMs;
+  const reopened = await p2.evaluate(() => window.__cairn.scene());
+  const hReopened = await p2.evaluate(() => window.__cairn.heights());
+  check(
+    'a shaped, eroded and sculpted link reopens in a new page within 3 s with the same scene and the same heightmap',
+    !!sculpted &&
+      linkReady &&
+      readyMs <= 3000 &&
+      deepEqual(reopened, sculpted) &&
+      hReopened === hAtCopy &&
+      sculpted.terrain.shape.terraces === 6 &&
+      sculpted.terrain.shape.erosion > 0.3,
+    { readyMs, shape: reopened.terrain.shape, strokes: reopened.terrain.strokes.length, linkLength: link.length },
+  );
+  await p2.close();
+
+  // Every Shape control at its maximum (the costliest generation a link can ask for): ready within 3 s.
+  const maxLink = await page.evaluate(async () => {
+    const { sceneToUrl } = await import('/src/scene/serialize.ts');
+    const s = window.__cairn.scene();
+    return sceneToUrl({ ...s, terrain: { ...s.terrain, shape: { roughness: 2, erosion: 1, terraces: 12, terraceStrength: 1 } } });
+  });
+  const p3 = await ctx.newPage();
+  watchConsole(p3, 'shape-max-link');
+  const tMax = Date.now();
+  await p3.goto(maxLink, { waitUntil: 'load' });
+  const maxReady = await waitReady(p3);
+  const maxMs = Date.now() - tMax;
+  metrics.maxShapeLinkReadyMs = maxMs;
+  const maxShape = await p3.evaluate(() => window.__cairn.scene().terrain.shape);
+  check(
+    'a link with every Shape control at its maximum reaches ready within 3 s',
+    maxReady && maxMs <= 3000 && deepEqual(maxShape, { roughness: 2, erosion: 1, terraces: 12, terraceStrength: 1 }),
+    { maxMs, maxShape },
+  );
+  await p3.close();
+
+  // (h) The phone viewer opens the same link: no Shape controls, the same heightmap.
+  const phone = await browser.newContext({ viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  const pp = await phone.newPage();
+  watchConsole(pp, 'shape-phone');
+  await pp.goto(link, { waitUntil: 'load' });
+  const phoneReady = await waitReady(pp);
+  const phoneState = await pp.evaluate(() => ({
+    viewer: !!document.querySelector('.studio--narrow'),
+    shapeControls: document.querySelectorAll('[data-testid^="shape-"], [data-testid^="sculpt-tab-"]').length,
+    heights: window.__cairn.heights(),
+  }));
+  check(
+    'phone (844 x 390, touch): the shaped link opens in the viewer with no Shape controls and the same heightmap',
+    phoneReady && phoneState.viewer && phoneState.shapeControls === 0 && phoneState.heights === hAtCopy,
+    { viewer: phoneState.viewer, shapeControls: phoneState.shapeControls },
+  );
+  await phone.close();
+
+  // (d) Randomize: a new seed, the strokes cleared, the shape kept.
+  const before = await scene();
+  await tid('randomize').click();
+  const rolled = await until(page, (seed) => window.__cairn.scene().terrain.seed !== seed && window.__cairn.scene(), before.terrain.seed);
+  check(
+    'Randomize rolls a new seed, clears the strokes and keeps the shape',
+    !!rolled && rolled.terrain.strokes.length === 0 && deepEqual(rolled.terrain.shape, before.terrain.shape) && !deepEqual(rolled.terrain.shape, DEFAULT_SHAPE),
+    { shape: rolled?.terrain.shape },
+  );
+
+  // (c) A preset pick starts afresh: shape the Mesa, pick Canyon, then Mesa again.
+  await tid('terrain-preset-mesa').click();
+  await until(page, () => window.__cairn.scene().terrain.preset === 'mesa');
+  const mesaPlain = await heights();
+  const mesaShape = (await scene()).terrain.shape;
+  await tid('sculpt-tab-shape').click();
+  await sliderClick(page, 'shape-terraces', 0.3);
+  await until(page, () => window.__cairn.scene().terrain.shape.terraces > 0);
+  const mesaShaped = await heights();
+  await tid('terrain-preset-canyon').click();
+  await until(page, () => window.__cairn.scene().terrain.preset === 'canyon');
+  await tid('terrain-preset-mesa').click();
+  const back = await until(page, () => window.__cairn.scene().terrain.preset === 'mesa' && window.__cairn.scene());
+  const mesaAgain = await heights();
+  check(
+    'a preset pick resets the shape: Mesa, terraced, then Canyon and Mesa again is the plain Mesa',
+    deepEqual(mesaShape, DEFAULT_SHAPE) && mesaShaped !== mesaPlain && deepEqual(back?.terrain.shape, DEFAULT_SHAPE) && mesaAgain === mesaPlain,
+    { shape: back?.terrain.shape },
+  );
+
+  // (g) A tool key on the Shape page brings the Brush page back with that tool lit, and so does
+  // a key for the tool already lit.
+  await tid('sculpt-tab-shape').click();
+  await focusPage(page);
+  await page.keyboard.press('2');
+  await page.waitForTimeout(100);
+  const afterKey = await activePage();
+  const raisePressed = await tid('tool-raise').getAttribute('aria-pressed');
+  await tid('sculpt-tab-shape').click();
+  await focusPage(page);
+  await page.keyboard.press('2');
+  await page.waitForTimeout(100);
+  const afterSameKey = await activePage();
+  check(
+    'a tool key on the Shape page brings back the Brush page with that tool lit, also for the tool already lit',
+    afterKey === 'brush' && raisePressed === 'true' && afterSameKey === 'brush',
+    { afterKey, raisePressed, afterSameKey },
+  );
+  if (SHOTS) {
+    await tid('sculpt-tab-shape').click();
+    await page.mouse.move(5, 5);
+    await page.screenshot({ path: resolve(root, 'shots', 'e2e-shape-1440x900.png') });
+  }
+  await ctx.close();
+}
+
+// ------------------------------------------------------------------ the sample gallery
+
+const GALLERY_DISMISSED_KEY = 'cairn.gallery.dismissed';
+
+/**
+ * Every browser context in this run starts as a returning visitor of the sample gallery (its
+ * dismissed key written before the page loads), so the sections that existed before the gallery,
+ * and any section another spec adds, never see the strip (sample-gallery R8.3). A context asks
+ * for a first visit with { gallery: true }, which is not passed on to Playwright.
+ */
+function asReturningVisitors(browser) {
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options = {}) => {
+    const { gallery, ...rest } = options;
+    const ctx = await newContext(rest);
+    if (!gallery) {
+      await ctx.addInitScript((key) => {
+        try {
+          localStorage.setItem(key, '1');
+        } catch {
+          // A storage that throws: the page treats the load as a first visit.
+        }
+      }, GALLERY_DISMISSED_KEY);
+    }
+    return ctx;
+  };
+}
+
+/** In the page: the strip's state, the Samples button's and where the focus is. */
+function stripState() {
+  const strip = document.querySelector('[data-testid="samples-strip"]');
+  const button = document.querySelector('[data-testid="samples-button"]');
+  const tiles = strip ? [...strip.querySelectorAll('.tile--sample')] : [];
+  return {
+    shown: !!strip,
+    label: strip?.getAttribute('aria-label') ?? null,
+    tiles: tiles.map((t) => t.dataset.testid),
+    names: tiles.map((t) => t.getAttribute('aria-label') ?? t.textContent.trim()),
+    descriptions: tiles.map((t) => document.getElementById(t.getAttribute('aria-describedby') ?? '')?.textContent ?? null),
+    current: tiles.filter((t) => t.getAttribute('aria-current') === 'true').map((t) => t.dataset.testid),
+    thumbs: tiles.map((t) => t.dataset.thumb),
+    expanded: button?.getAttribute('aria-expanded') ?? null,
+    controls: button?.getAttribute('aria-controls') ?? null,
+    focus: document.activeElement?.dataset?.testid ?? document.activeElement?.tagName ?? null,
+    title: document.querySelector('.readout--title')?.textContent ?? null,
+    toast: window.__cairn?.lastToast?.() ?? null,
+    key: (() => {
+      try {
+        return localStorage.getItem('cairn.gallery.dismissed');
+      } catch {
+        return 'throws';
+      }
+    })(),
+  };
+}
+
+/** In the page: how much of each control can be reached; tiles are scrolled into view in their row first. */
+function galleryProbe(ids) {
+  const status = (el) => {
+    if (!el) return 'missing';
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return 'hidden';
+    if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return 'off screen';
+    const rack = el.closest('.rack');
+    if (rack) {
+      const rr = rack.getBoundingClientRect();
+      if (r.top < rr.top - 1 || r.bottom > rr.bottom + 1) return 'clipped by its rack';
+    }
+    const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    if (!top || !(top === el || el.contains(top))) {
+      return `covered by ${top ? String(top.className?.baseVal ?? top.className ?? top.tagName).slice(0, 40) : 'nothing'}`;
+    }
+    return 'ok';
+  };
+  const out = {};
+  for (const id of ids) {
+    const el = document.querySelector(`[data-testid="${id}"]`);
+    // A tile may sit past the end of its scrolling row: bring it in, inside the strip only.
+    if (el?.classList.contains('tile--sample')) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    out[id] = status(el);
+  }
+  const strip = document.querySelector('[data-testid="samples-strip"]');
+  return {
+    viewer: !!document.querySelector('.studio--narrow'),
+    controls: out,
+    rackScroll: [...document.querySelectorAll('.rack')].map((r) => r.scrollTop + Math.max(0, r.scrollHeight - r.clientHeight)),
+    pageScroll: [document.documentElement.scrollTop, document.querySelector('.studio')?.scrollTop ?? 0],
+    stripHeight: strip ? Math.round(strip.getBoundingClientRect().height * 10) / 10 : null,
+    readout: Math.round(document.querySelector('.readout--title')?.getBoundingClientRect().width ?? 0),
+    scrollWidth: Math.max(document.documentElement.scrollWidth, document.querySelector('.studio')?.scrollWidth ?? 0),
+  };
+}
+
+const sameSize = (a, b) => !!a && !!b && Math.abs(a.w - b.w) < 0.01 && Math.abs(a.h - b.h) < 0.01;
+
+/**
+ * 26. The sample gallery (sample-gallery spec): the Samples button and the strip, opening a
+ * sample (one undo step, its name, the lit tile), Undo and Redo, Escape's order, the strip during
+ * a render, the strip's layout at laptop and stacked sizes, the first visit and its key, link
+ * arrivals, a storage that throws, the phone viewer, a sample's link on a phone, the thumbnails
+ * (six distinct stills, a still canvas, an orbit at 30 fps with none drawn), and no request
+ * outside the app's origin.
+ */
+async function galleryChecks(browser, base, shared) {
+  const origin = new URL(base).origin;
+  const outside = [];
+  const contexts = [];
+  /** Closes every page this section opened, so none of them draws while the next is measured. */
+  const closeAll = async () => {
+    for (const ctx of contexts.splice(0)) await ctx.close().catch(() => {});
+  };
+  /**
+   * A fresh context and page, the ones before it closed; { gallery: true } is a first visit.
+   * Requests are logged from the start.
+   */
+  const open = async (url, label, options) => {
+    await closeAll();
+    const ctx = await browser.newContext({ acceptDownloads: true, ...options });
+    contexts.push(ctx);
+    ctx.on('request', (r) => {
+      const u = r.url();
+      if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) outside.push(u);
+    });
+    const page = await ctx.newPage();
+    watchConsole(page, label);
+    await page.goto(url, { waitUntil: 'load' });
+    const ok = await waitReady(page);
+    return { ctx, page, ok };
+  };
+  const state = (page) => page.evaluate(stripState);
+
+  try {
+    // ---- A returning visitor at 1440 x 900: the button, the strip, opening, undo, Escape, a render.
+    const { page, ok } = await open(base, 'gallery', { viewport: { width: 1440, height: 900 } });
+    if (!check('gallery: the studio becomes ready', ok)) return;
+    const tid = (id) => page.getByTestId(id);
+    const scene = () => page.evaluate(() => window.__cairn.scene());
+    const D = await page.evaluate(async () => {
+      const m = await import('/src/scene/samples.ts');
+      const g = await import('/src/app/gallery.ts');
+      return {
+        ids: [...m.SAMPLE_IDS],
+        samples: Object.fromEntries(m.SAMPLE_SCENES.map((s) => [s.id, JSON.parse(JSON.stringify(s))])),
+        dismissedToast: g.SAMPLES_DISMISSED_TOAST,
+        opened: Object.fromEntries(m.SAMPLE_SCENES.map((s) => [s.id, g.sampleOpenedToast(s.name)])),
+      };
+    });
+    const tileIds = D.ids.map((id) => `sample-${id}`);
+    const moonLink = await page.evaluate(async (s) => (await import('/src/scene/serialize.ts')).sceneToUrl(s, `${location.origin}/`), D.samples.moonSpires.scene);
+    await page.mouse.move(5, 5);
+    await settle(page);
+
+    const s0 = await state(page);
+    const firstAction = await page.evaluate(() => {
+      const b = document.querySelector('[data-testid="samples-button"]');
+      return !!b && b.closest('.topbar__actions')?.firstElementChild === b;
+    });
+    await tid('samples-button').click();
+    const s1 = await until(page, () => document.querySelector('[data-testid="samples-strip"]') && document.activeElement?.dataset.testid, undefined, 2000).then(() => state(page));
+    check(
+      'gallery 1440 x 900: the Samples button leads the top bar; it shows a "Samples" strip of six named, described tiles in order, latched, with the focus on the first tile',
+      !s0.shown &&
+        s0.expanded === 'false' &&
+        firstAction &&
+        s1.shown &&
+        s1.label === 'Samples' &&
+        deepEqual(s1.tiles, tileIds) &&
+        deepEqual(s1.names, D.ids.map((id) => D.samples[id].name)) &&
+        deepEqual(s1.descriptions, D.ids.map((id) => D.samples[id].description)) &&
+        s1.expanded === 'true' &&
+        s1.controls === 'samples-strip' &&
+        s1.focus === tileIds[0],
+      { before: s0, after: s1, firstAction },
+    );
+    await tid('samples-button').click();
+    const s2 = await until(page, () => !document.querySelector('[data-testid="samples-strip"]'), undefined, 2000).then(() => state(page));
+    check('gallery: the Samples button hides the strip again, with no toast, and keeps the focus', !s2.shown && s2.expanded === 'false' && s2.controls === null && s2.toast === s1.toast && s2.focus === 'samples-button', s2);
+
+    // Opening a sample: the whole scene, the heightmap rebuilt, the toast, its name, the lit tile.
+    await tid('samples-button').click();
+    await until(page, () => !!document.querySelector('[data-testid="samples-strip"]'));
+    const before = await scene();
+    const h0 = await page.evaluate(() => window.__cairn.heights());
+    await tid('sample-rustPlateau').click();
+    const rust = D.samples.rustPlateau;
+    await until(page, (want) => JSON.stringify(window.__cairn.scene()) === want, JSON.stringify(rust.scene));
+    await settle(page, 300);
+    const opened = await scene();
+    const h1 = await page.evaluate(() => window.__cairn.heights());
+    const s3 = await state(page);
+    check(
+      'gallery: a tile opens its sample: the same scene, a rebuilt heightmap, the toast, its name in the scene readout, its tile lit, the strip still open',
+      deepEqual(opened, rust.scene) && h1 !== h0 && s3.toast === D.opened.rustPlateau && s3.title === rust.name && deepEqual(s3.current, ['sample-rustPlateau']) && s3.shown,
+      { toast: s3.toast, title: s3.title, current: s3.current, heightsChanged: h1 !== h0 },
+    );
+    if (SHOTS) await page.screenshot({ path: resolve(root, 'shots', 'e2e-gallery-opened.png') });
+
+    // Undo returns to the scene before it, keeping the sample's view; Redo reopens it.
+    await focusPage(page);
+    await page.keyboard.press('Control+z');
+    const undone = await until(page, (seed) => window.__cairn.scene().terrain.seed === seed && window.__cairn.scene(), before.terrain.seed);
+    await page.keyboard.press('Control+y');
+    const redone = await until(page, (seed) => window.__cairn.scene().terrain.seed === seed && window.__cairn.scene(), rust.scene.terrain.seed);
+    const restoredOk =
+      deepEqual(undone.terrain, before.terrain) &&
+      deepEqual(undone.sky, before.sky) &&
+      deepEqual(undone.material, before.material) &&
+      deepEqual(undone.water, before.water) &&
+      deepEqual(undone.camera, rust.scene.camera);
+    // Orbit away, then open the same tile again: the view comes back and no undo step is added.
+    const vp = await tid('viewport').boundingBox();
+    await page.mouse.move(vp.x + vp.width / 2, vp.y + vp.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(vp.x + vp.width / 2 + 120, vp.y + vp.height / 2 + 15, { steps: 8 });
+    await page.mouse.up();
+    const orbited = await stableCamera(page);
+    await tid('sample-rustPlateau').click();
+    const back = await until(page, (cam) => JSON.stringify(window.__cairn.scene().camera) === cam && window.__cairn.scene(), JSON.stringify(rust.scene.camera));
+    await focusPage(page);
+    await page.keyboard.press('Control+z');
+    const once = await until(page, (seed) => window.__cairn.scene().terrain.seed === seed && window.__cairn.scene(), before.terrain.seed);
+    check(
+      "gallery: Undo restores the scene before the sample at the sample's view, Redo reopens it, and reopening it after an orbit brings its view back without an undo step",
+      restoredOk && deepEqual(redone, rust.scene) && !deepEqual(orbited, rust.scene.camera) && deepEqual(back, rust.scene) && deepEqual(once?.terrain, before.terrain),
+      { undoneCamera: undone?.camera, orbited, backCamera: back?.camera, onceSeed: once?.terrain?.seed },
+    );
+
+    // A render with the strip shown: the tiles stay usable; Escape leaves the render first, then
+    // closes the strip (with its toast, the focus back on the button); a tile pressed during a
+    // render leaves the render and opens its sample.
+    await page.keyboard.press('r');
+    const rendering = await until(page, () => window.__cairn.status().phase === 'rendering', undefined, 3000);
+    const enabled = await page.evaluate(() =>
+      [...document.querySelectorAll('.tile--sample, [data-testid="samples-button"]')].every((b) => !b.disabled && !b.closest('[inert]')),
+    );
+    await page.keyboard.press('Escape');
+    const leftRender = await until(page, () => window.__cairn.status().phase === 'idle', undefined, 3000);
+    const stillShown = (await state(page)).shown;
+    await tid('sample-duneLagoons').focus();
+    await page.keyboard.press('Escape');
+    const s4 = await until(page, () => !document.querySelector('[data-testid="samples-strip"]'), undefined, 2000).then(() => state(page));
+    await tid('samples-button').click();
+    await until(page, () => !!document.querySelector('[data-testid="samples-strip"]'));
+    await page.keyboard.press('r');
+    const rendering2 = await until(page, () => window.__cairn.status().phase === 'rendering', undefined, 3000);
+    await tid('sample-moonSpires').click();
+    const moonOpened = await until(
+      page,
+      (want) => window.__cairn.status().phase === 'idle' && JSON.stringify(window.__cairn.scene()) === want,
+      JSON.stringify(D.samples.moonSpires.scene),
+      5000,
+    );
+    check(
+      'gallery: with the strip shown, R renders and the tiles stay usable; Escape leaves the render and keeps the strip, then hides it with "Samples stay in the top bar." and the focus on the Samples button; a tile pressed during a render opens its sample',
+      rendering === true && enabled && leftRender === true && stillShown && !s4.shown && s4.toast === D.dismissedToast && s4.focus === 'samples-button' && rendering2 === true && moonOpened === true,
+      { rendering, enabled, leftRender, stillShown, after: s4, rendering2, moonOpened },
+    );
+
+    // Opening a sample clears the object selection: Delete then removes nothing of the sample's
+    // (review G2: an object of the same kind at the selected index used to inherit it).
+    {
+      await tid('rack-page-objects').click();
+      await tid('object-add-sphere').click();
+      const added = await until(page, () => window.__cairn.selection() === 0 && window.__cairn.scene().objects.length, undefined, 3000);
+      await tid('sample-obsidianShore').click();
+      const shore = D.samples.obsidianShore.scene;
+      await until(page, (want) => JSON.stringify(window.__cairn.scene()) === want, JSON.stringify(shore), 3000);
+      const selAfterOpen = await page.evaluate(() => window.__cairn.selection());
+      await focusPage(page);
+      await page.keyboard.press('Delete');
+      await page.waitForTimeout(300);
+      const objectsAfterDelete = await page.evaluate(() => window.__cairn.scene().objects.length);
+      check(
+        'gallery: opening a sample over a selected object clears the selection, and Delete then removes none of the sample\'s objects',
+        added === 1 && selAfterOpen === null && objectsAfterDelete === shore.objects.length,
+        { added, selAfterOpen, objectsAfterDelete, sampleObjects: shore.objects.length },
+      );
+      await tid('rack-page-land').click();
+    }
+
+    // What a screen reader meets in the strip: the six tiles and the close control, each tile's
+    // description read as its description only (review G4); the keyboard focus ring of a tile is
+    // drawn whole inside the scrolling row (review G3).
+    {
+      const snap = await tid('samples-strip').ariaSnapshot();
+      const lines = snap.split('\n').map((l) => l.trim()).filter(Boolean);
+      const buttons = lines.filter((l) => l.startsWith('- button'));
+      const text = lines.filter((l) => l.startsWith('- text'));
+      await tid(tileIds[1]).focus();
+      await page.keyboard.press('Shift+Tab');
+      const ring = await page.evaluate(() => {
+        const a = document.activeElement;
+        const row = a.closest('.gallery-strip__row')?.getBoundingClientRect();
+        const r = a.getBoundingClientRect();
+        const cs = getComputedStyle(a);
+        const out = parseFloat(cs.outlineOffset) + parseFloat(cs.outlineWidth);
+        return { id: a.dataset.testid, visible: a.matches(':focus-visible') && cs.outlineStyle !== 'none', top: r.top - out - row.top, bottom: row.bottom - (r.bottom + out) };
+      });
+      check(
+        'gallery: the strip reads as six tile buttons and "Hide samples" with no description text in between, and a focused tile\'s ring is drawn whole inside the row',
+        buttons.length === 7 && buttons[6].includes('Hide samples') && text.length === 0 && ring.id === tileIds[0] && ring.visible && ring.top >= -0.5 && ring.bottom >= -0.5,
+        { buttons: buttons.length, text: text.map((t) => t.slice(0, 60)), ring },
+      );
+    }
+
+    // ---- The strip's layout: laptop sizes (a first visit shows it from the first layout).
+    for (const [width, height, maxStrip] of [
+      [1440, 900, 84],
+      [1280, 630, 68],
+      [1093, 551, 54],
+      [1024, 768, 84],
+      [901, 700, 68],
+    ]) {
+      const v = await open(base, `gallery-${width}x${height}`, { viewport: { width, height }, gallery: true });
+      if (!v.ok) {
+        check(`gallery ${width} x ${height}: page becomes ready`, false);
+        continue;
+      }
+      await v.page.mouse.move(5, 5);
+      await settle(v.page, 300);
+      const probe = await v.page.evaluate(galleryProbe, [...CORE_IDS, 'samples-button', 'undo', 'copy-link', 'samples-dismiss', ...tileIds]);
+      const cut = await v.page.evaluate(() => [...document.querySelectorAll('.tile--sample .tile__caption')].filter((c) => c.scrollWidth > c.clientWidth + 0.5).map((c) => c.textContent));
+      const shownFrame = await v.page.evaluate(() => window.__cairn.frame());
+      const keepsFrame = [1440, 1280, 1093].includes(width);
+      if (SHOTS && (width === 1440 || width === 1280)) await v.page.screenshot({ path: resolve(root, 'shots', `e2e-gallery-${width}x${height}.png`) });
+      let guideCheck = null;
+      if (width === 1440) {
+        // The render resolves exactly on the frame guides with the strip shown.
+        const guides = await guidesInPage(v.page);
+        await v.page.keyboard.press('r');
+        await until(
+          v.page,
+          () => {
+            const st = window.__cairn.status();
+            return st.phase === 'result' || (st.phase === 'rendering' && st.stage !== 'coarse' && st.stage !== 'preparing');
+          },
+          undefined,
+          20_000,
+        );
+        const box = await renderBoxInPage(v.page);
+        guideCheck = { ok: boxesNear(guides, box, 2), guides: roundBox(guides), render: roundBox(box) };
+        await v.page.keyboard.press('Escape');
+        await until(v.page, () => window.__cairn.status().phase === 'idle');
+      }
+      await v.page.getByTestId('samples-button').click();
+      const hiddenFrame = await until(
+        v.page,
+        (f) => !document.querySelector('[data-testid="samples-strip"]') && JSON.stringify(window.__cairn.frame()) !== f && window.__cairn.frame(),
+        JSON.stringify(shownFrame),
+        1500,
+      );
+      const hidden = await v.page.evaluate(() => window.__cairn.frame());
+      const bad = [
+        ...(probe.viewer ? ['phone viewer'] : []),
+        ...Object.entries(probe.controls)
+          .filter(([, s]) => s !== 'ok')
+          .map(([k, s]) => `${k}: ${s}`),
+        ...(probe.rackScroll.some((t) => t !== 0) ? [`rack scroll ${probe.rackScroll}`] : []),
+        ...(probe.pageScroll.some((t) => t !== 0) ? [`page scroll ${probe.pageScroll}`] : []),
+        ...(probe.stripHeight === null || probe.stripHeight > maxStrip ? [`strip ${probe.stripHeight} px (at most ${maxStrip})`] : []),
+        ...(probe.readout < 240 ? [`scene readout ${probe.readout} px`] : []),
+        ...(probe.scrollWidth > width ? [`page ${probe.scrollWidth} px wide`] : []),
+        ...(keepsFrame && !sameSize(shownFrame, hidden) ? [`frame ${shownFrame?.w} x ${shownFrame?.h} shown, ${hidden?.w} x ${hidden?.h} hidden`] : []),
+        ...(cut.length ? [`captions cut: ${cut.join(', ')}`] : []),
+        ...(guideCheck && !guideCheck.ok ? ['the render left the frame guides'] : []),
+      ];
+      check(
+        `gallery ${width} x ${height}: with the strip shown, the core controls, the top bar and every tile are on screen and unobstructed with its whole name, no rack scrolls, the strip is at most ${maxStrip} px${keepsFrame ? ' and the 1280 x 720 frame keeps its size' : ''}${width === 1440 ? ', and a render lands on the frame guides' : ''}`,
+        bad.length === 0,
+        bad.length ? { bad, hiddenFrame: !!hiddenFrame } : { strip: probe.stripHeight, readout: probe.readout, frame: shownFrame && [shownFrame.w, shownFrame.h], guideCheck },
+      );
+    }
+
+    // ---- The stacked editor: the screen keeps its height and the page grows; the top bar fits.
+    for (const [width, height] of [
+      [700, 900],
+      [800, 900],
+      [600, 800],
+      [480, 800],
+      [420, 800],
+      [360, 740],
+      [1280, 500],
+    ]) {
+      const v = await open(base, `gallery-stacked-${width}x${height}`, { viewport: { width, height }, gallery: true });
+      if (!v.ok) {
+        check(`gallery stacked ${width} x ${height}: page becomes ready`, false);
+        continue;
+      }
+      await settle(v.page, 300);
+      const topIds = ['samples-button', 'undo', 'redo', 'copy-link'];
+      const shown = await v.page.evaluate(galleryProbe, topIds);
+      const screenShown = await v.page.evaluate(() => Math.round(document.querySelector('.screen').getBoundingClientRect().height * 10) / 10);
+      const label = await v.page.evaluate(() => {
+        const l = document.querySelector('[data-testid="samples-button"] .gel__label');
+        const r = l?.getBoundingClientRect();
+        const tile = document.querySelector('.tile--sample')?.getBoundingClientRect();
+        const strip = document.querySelector('.gallery-strip__label');
+        return {
+          visible: !!r && r.width > 2 && r.height > 2,
+          topbar: Math.round(document.querySelector('.topbar').getBoundingClientRect().height),
+          tileH: tile ? Math.round(tile.height) : null,
+          stripLabel: !!strip && getComputedStyle(strip).display !== 'none',
+        };
+      });
+      const named = await v.page.getByRole('button', { name: 'Samples', exact: true }).count();
+      const bad = [
+        ...(shown.viewer ? ['phone viewer'] : []),
+        ...Object.entries(shown.controls)
+          .filter(([, s]) => s !== 'ok')
+          .map(([k, s]) => `${k}: ${s}`),
+        ...(shown.scrollWidth > width ? [`page ${shown.scrollWidth} px wide`] : []),
+        ...(shown.stripHeight === null ? ['no strip'] : []),
+        ...(named !== 1 ? [`${named} buttons named Samples`] : []),
+        ...(width <= 560 && label.visible ? [`the Samples label shows at ${width} px`] : []),
+        ...(width > 560 && !label.visible ? ['the Samples label is hidden'] : []),
+        // Wordmark and actions on one row, the readout on the next (review G6): never a third row.
+        ...(label.topbar > 80 ? [`top bar ${label.topbar} px tall (three rows)`] : []),
+        // A short stacked window grows the page, so its tiles keep their full size (review G5).
+        ...(height <= 540 && (label.tileH === null || label.tileH < 70 || !label.stripLabel) ? [`tiles ${label.tileH} px tall, label ${label.stripLabel ? 'shown' : 'hidden'}`] : []),
+      ];
+      let reach = null;
+      if (width === 700) {
+        if (SHOTS) await v.page.screenshot({ path: resolve(root, 'shots', 'e2e-gallery-700x900.png') });
+        reach = {};
+        for (const id of ['samples-dismiss', ...tileIds, 'terrain-preset-mesa', 'tool-raise', 'material-sandstone', 'water-level', 'sky-dome', 'reset-view', 'render']) {
+          reach[id] = await v.page.evaluate((testId) => {
+            const el = document.querySelector(`[data-testid="${testId}"]`);
+            if (!el) return 'missing';
+            el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+            const r = el.getBoundingClientRect();
+            const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+            return top && (top === el || el.contains(top)) ? 'ok' : `covered by ${top ? String(top.className?.baseVal ?? top.className ?? top.tagName).slice(0, 40) : 'nothing'}`;
+          }, id);
+        }
+        bad.push(...Object.entries(reach).filter(([, s]) => s !== 'ok').map(([k, s]) => `${k}: ${s}`));
+        await v.page.evaluate(() => document.querySelector('.studio').scrollTo({ top: 0, behavior: 'instant' }));
+        await v.page.getByTestId('samples-button').click();
+        await until(v.page, () => !document.querySelector('[data-testid="samples-strip"]'));
+        await settle(v.page, 200);
+        const screenHidden = await v.page.evaluate(() => Math.round(document.querySelector('.screen').getBoundingClientRect().height * 10) / 10);
+        if (Math.abs(screenHidden - screenShown) > 0.5) bad.push(`screen ${screenShown} px shown, ${screenHidden} px hidden`);
+      }
+      check(
+        `gallery stacked ${width} x ${height}: every top-bar control on screen and unobstructed, the top bar in two rows at most, no sideways scroll${width === 700 ? ', the strip and the panels reachable and the screen as tall as without the strip' : ''}${width <= 560 ? ', the Samples label hidden but the button still named Samples' : ''}${height <= 540 ? ', the tiles at full size' : ''}`,
+        bad.length === 0,
+        bad.length ? { bad } : { strip: shown.stripHeight, screen: screenShown },
+      );
+    }
+
+    // ---- The first visit: shown from the first layout, the key written only by a choice.
+    {
+      const v = await open(base, 'gallery-first', { viewport: { width: 1440, height: 900 }, gallery: true });
+      if (!check('gallery first visit: page becomes ready', v.ok)) return;
+      // The canvas's size when the first lit frame was drawn (recorded in that very callback).
+      const atReady = await v.page.evaluate(() => ({ strip: !!document.querySelector('[data-testid="samples-strip"]'), ...window.__cairn.readyCanvas }));
+      // The thumbnails: all six within 5 s of the first lit frame (the objects programs are in
+      // this browser's shader cache by now, as for a returning visitor's second load).
+      const thumbsMs = await v.page
+        .waitForFunction(() => document.querySelectorAll('[data-thumb="ready"]').length === 6 && performance.now() - window.__cairn.readyAt, null, {
+          timeout: 30_000,
+          polling: 50,
+        })
+        .then((h) => h.jsonValue())
+        .catch(() => null);
+      metrics.sampleThumbsMs = thumbsMs === null ? null : Math.round(thumbsMs);
+      const later = await v.page.evaluate(() => {
+        const c = document.querySelector('canvas');
+        return { w: c.clientWidth, h: c.clientHeight, key: localStorage.getItem('cairn.gallery.dismissed') };
+      });
+      check(
+        'gallery first visit (1440 x 900, no key): the strip is there when the first lit frame is, the canvas keeps its size, and loading writes no key',
+        atReady.strip && atReady.w === later.w && atReady.h === later.h && later.key === null,
+        { atReady, later },
+      );
+      const thumbs = await v.page.evaluate(async () => {
+        const out = [];
+        for (const t of document.querySelectorAll('.tile--sample .tile__img')) {
+          const m = /url\("?(.*?)"?\)$/.exec(getComputedStyle(t).backgroundImage);
+          if (!m) {
+            out.push(null);
+            continue;
+          }
+          const img = new Image();
+          img.src = m[1];
+          await img.decode();
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth;
+          c.height = img.naturalHeight;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          const px = ctx.getImageData(0, 0, c.width, c.height).data;
+          let s = 0;
+          let s2 = 0;
+          for (let i = 0; i < px.length; i += 4) {
+            const y = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+            s += y;
+            s2 += y * y;
+          }
+          const n = px.length / 4;
+          out.push({ w: img.naturalWidth, h: img.naturalHeight, std: Math.round(Math.sqrt(Math.max(0, s2 / n - (s / n) ** 2)) * 10) / 10, url: m[1].slice(0, 23), len: m[1].length, hash: m[1].slice(-64) });
+        }
+        return { out, stills: window.__cairn.stills(), partial: window.__cairn.partialStills() };
+      });
+      const distinct = new Set(thumbs.out.map((t) => t && t.hash)).size === 6;
+      check(
+        'gallery thumbnails: all six within 5 s of the first lit frame, each a 256 x 144 JPEG still with detail (luma spread over 8), no two alike, from exactly six full stills (and at most one still without its objects for each of the two samples with objects)',
+        thumbsMs !== null &&
+          thumbsMs <= 5000 &&
+          thumbs.out.every((t) => t && t.w === 256 && t.h === 144 && t.std > 8 && t.url.startsWith('data:image/jpeg')) &&
+          distinct &&
+          thumbs.stills - thumbs.partial === 6 &&
+          thumbs.partial <= 2,
+        { thumbsMs, thumbs: thumbs.out.map((t) => t && { w: t.w, h: t.h, std: t.std, kB: Math.round(t.len / 1024) }), stills: thumbs.stills, partial: thumbs.partial, distinct },
+      );
+      if (SHOTS) await v.page.screenshot({ path: resolve(root, 'shots', 'e2e-gallery-thumbs.png') });
+
+      // The live view is untouched by the stills: the canvas after them equals the same view
+      // drawn again (Preview 50 % and back to 75 % redraws it and sharpens it to rest).
+      const canvas = v.page.locator('canvas').first();
+      await v.page.mouse.move(5, 5);
+      const a = decodePng(await canvas.screenshot());
+      await v.page.getByTestId('preview-scale').selectOption('0.5');
+      await settle(v.page, 300);
+      await v.page.getByTestId('preview-scale').selectOption('0.75');
+      await settle(v.page, 600);
+      const b = decodePng(await canvas.screenshot());
+      const diff = diffStats(a, b);
+      // Hiding and showing the strip renders no still again.
+      await v.page.getByTestId('samples-button').click();
+      await until(v.page, () => !document.querySelector('[data-testid="samples-strip"]'));
+      await v.page.getByTestId('samples-button').click();
+      const again = await until(v.page, () => document.querySelectorAll('[data-thumb="ready"]').length === 6, undefined, 1000);
+      await v.page.waitForTimeout(800);
+      const stillsAfter = await v.page.evaluate(() => window.__cairn.stills());
+      check(
+        'gallery thumbnails: the live canvas after the six stills is the same view drawn again (no still on the canvas), and hiding and showing the strip renders none again',
+        !!diff && diff.max <= 1 && again === true && stillsAfter === thumbs.stills,
+        { diff, again, stillsAfter },
+      );
+
+      // Opening a sample writes the key: the next load starts hidden, and the button still shows it.
+      await v.page.getByTestId('sample-frostTable').click();
+      await until(v.page, () => window.__cairn.scene().terrain.preset === 'canyon');
+      const keyAfterOpen = await v.page.evaluate(() => localStorage.getItem('cairn.gallery.dismissed'));
+      await v.page.goto(base, { waitUntil: 'load' });
+      await waitReady(v.page);
+      const reload = await state(v.page);
+      await v.page.getByTestId('samples-button').click();
+      const reopened = await until(v.page, () => !!document.querySelector('[data-testid="samples-strip"]'), undefined, 2000);
+      check(
+        'gallery: opening a sample writes the key, the next load starts with the strip hidden, and the Samples button still shows it',
+        keyAfterOpen === '1' && !reload.shown && reopened === true,
+        { keyAfterOpen, reloadShown: reload.shown, reopened },
+      );
+    }
+
+    // ---- Dismiss on a first visit: hidden with its toast, the key written, the next load hidden.
+    {
+      const v = await open(base, 'gallery-dismiss', { viewport: { width: 1280, height: 800 }, gallery: true });
+      if (v.ok) {
+        const shownAtLoad = (await state(v.page)).shown;
+        await v.page.getByTestId('samples-dismiss').click();
+        const after = await until(v.page, () => !document.querySelector('[data-testid="samples-strip"]'), undefined, 2000).then(() => state(v.page));
+        await v.page.reload({ waitUntil: 'load' });
+        await waitReady(v.page);
+        const reload = await state(v.page);
+        check(
+          'gallery: the close control hides the strip with "Samples stay in the top bar." and writes the key; the next load starts hidden',
+          shownAtLoad && !after.shown && after.toast === D.dismissedToast && after.key === '1' && !reload.shown,
+          { shownAtLoad, after, reloadShown: reload.shown },
+        );
+      } else check('gallery dismiss page becomes ready', false);
+    }
+
+    // ---- Arriving on a link, readable or not: no strip, no key.
+    {
+      const results = {};
+      for (const [name, url] of [
+        ['shared link', shared?.link],
+        ['garbage link', `${base}#scene=garbage`],
+      ]) {
+        if (!url) {
+          results[name] = 'no link';
+          continue;
+        }
+        const v = await open(url, `gallery-${name.replace(' ', '-')}`, { viewport: { width: 1440, height: 900 }, gallery: true });
+        const st = v.ok ? await state(v.page) : null;
+        results[name] = st && { shown: st.shown, key: st.key, expanded: st.expanded };
+      }
+      check(
+        'gallery: a first visit that arrives on a link (readable or not) starts with the strip hidden and writes no key',
+        Object.values(results).every((r) => r && r.shown === false && r.key === null && r.expanded === 'false'),
+        results,
+      );
+    }
+
+    // ---- A storage that throws on every access: a first visit, Dismiss still hides, no error.
+    {
+      await closeAll();
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, gallery: true });
+      contexts.push(ctx);
+      await ctx.addInitScript(() => {
+        Object.defineProperty(window, 'localStorage', {
+          configurable: true,
+          get() {
+            throw new DOMException('The storage is blocked', 'SecurityError');
+          },
+        });
+      });
+      const page2 = await ctx.newPage();
+      const errorsBefore = consoleErrors.length;
+      watchConsole(page2, 'gallery-nostorage');
+      await page2.goto(base, { waitUntil: 'load' });
+      const ok2 = await waitReady(page2);
+      const shownAtLoad = ok2 && (await state(page2)).shown;
+      if (ok2) await page2.getByTestId('samples-dismiss').click();
+      const hidden = ok2 && (await until(page2, () => !document.querySelector('[data-testid="samples-strip"]'), undefined, 2000));
+      await page2.waitForTimeout(300);
+      check(
+        'gallery: with a storage that throws on every access, the visit is a first visit, the close control still hides the strip, and nothing is logged as an error',
+        ok2 && shownAtLoad && hidden === true && consoleErrors.length === errorsBefore,
+        { ok2, shownAtLoad, hidden, errors: consoleErrors.slice(errorsBefore) },
+      );
+    }
+
+    // ---- The phone viewer: no strip, no button, no stills, its layout limits kept; a sample's link.
+    {
+      const results = {};
+      for (const [w, h] of [
+        [844, 390],
+        [390, 844],
+      ]) {
+        const v = await open(base, `gallery-phone-${w}x${h}`, { viewport: { width: w, height: h }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, gallery: true });
+        if (!v.ok) {
+          results[`${w}x${h}`] = 'not ready';
+          continue;
+        }
+        await v.page.keyboard.press('Escape');
+        await v.page.waitForTimeout(1500);
+        results[`${w}x${h}`] = await v.page.evaluate(() => {
+          const c = document.querySelector('canvas');
+          return {
+            viewer: !!document.querySelector('.studio--narrow'),
+            strip: !!document.querySelector('[data-testid="samples-strip"]'),
+            button: !!document.querySelector('[data-testid="samples-button"]'),
+            key: localStorage.getItem('cairn.gallery.dismissed'),
+            stills: window.__cairn.stills(),
+            scrollWidth: document.documentElement.scrollWidth,
+            scrollHeight: document.documentElement.scrollHeight,
+            canvas: c ? [c.clientWidth, c.clientHeight] : null,
+          };
+        });
+      }
+      const land = results['844x390'];
+      const port = results['390x844'];
+      check(
+        'gallery phone viewer (844 x 390 and 390 x 844 touch, first visits): no strip, no Samples button, no stills, Escape writes no key, and the viewer keeps its limits (no scroll on its side, canvas at least 480 x 300; no sideways scroll upright)',
+        [land, port].every((r) => r && r.viewer && !r.strip && !r.button && r.key === null && r.stills === 0) &&
+          land.scrollHeight <= 390 &&
+          land.scrollWidth <= 844 &&
+          land.canvas[0] >= 480 &&
+          land.canvas[1] >= 300 &&
+          port.scrollWidth <= 390,
+        results,
+      );
+
+      const moon = D.samples.moonSpires;
+      const v = await open(moonLink, 'gallery-phone-link', { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, gallery: true });
+      const phone = v.ok
+        ? await v.page.evaluate(() => ({ scene: window.__cairn.scene(), title: document.querySelector('.phone-top__scene')?.textContent, strip: !!document.querySelector('[data-testid="samples-strip"]') }))
+        : null;
+      check(
+        "gallery: a sample's link opens on a phone as that same scene, titled with the sample's name",
+        !!phone && deepEqual(phone.scene, moon.scene) && phone.title === moon.name && !phone.strip,
+        phone && { title: phone.title, strip: phone.strip, same: deepEqual(phone.scene, moon.scene) },
+      );
+    }
+
+    // ---- A live switch to the phone viewer and back (R6.3, review G9): a touch screen at 1024 x 768
+    // gets the studio and the strip; at 900 px wide it is the phone viewer (no strip, no stills, no
+    // key written, Escape changes nothing); back at 1024 the strip shows again and the stills finish.
+    {
+      const v = await open(base, 'gallery-switch', { viewport: { width: 1024, height: 768 }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, gallery: true });
+      if (v.ok) {
+        const st = () =>
+          v.page.evaluate(() => ({
+            viewer: !!document.querySelector('.studio--narrow'),
+            strip: !!document.querySelector('[data-testid="samples-strip"]'),
+            key: localStorage.getItem('cairn.gallery.dismissed'),
+            stills: window.__cairn.stills(),
+          }));
+        const atLoad = await st();
+        await v.page.setViewportSize({ width: 900, height: 768 });
+        await until(v.page, () => !!document.querySelector('.studio--narrow'), undefined, 3000);
+        const inViewer = await st();
+        await v.page.keyboard.press('Escape');
+        await v.page.waitForTimeout(1500);
+        const viewerLater = await st();
+        await v.page.setViewportSize({ width: 1024, height: 768 });
+        const back = await until(v.page, () => !document.querySelector('.studio--narrow') && !!document.querySelector('[data-testid="samples-strip"]'), undefined, 3000);
+        const done = await until(v.page, () => document.querySelectorAll('[data-thumb="ready"]').length === 6, undefined, 20_000);
+        const end = await st();
+        check(
+          'gallery: switching live to the phone viewer hides the strip and writes no key, Escape there changes nothing and no still is drawn; switching back shows the strip again and the stills finish',
+          !atLoad.viewer && atLoad.strip && inViewer.viewer && !inViewer.strip && inViewer.key === null && viewerLater.key === null && viewerLater.stills === inViewer.stills && back === true && !end.viewer && end.strip && end.key === null && done === true,
+          { atLoad, inViewer, viewerLater, back, done, end },
+        );
+      } else check('gallery switch page becomes ready', false);
+    }
+
+    // ---- R pressed at once on a first visit, the thumbnails pending: the render takes all 32
+    // samples in under 20 s, no still is drawn while the result is shown, and leaving it lets the
+    // stills finish (R5.7, review G9).
+    {
+      const v = await open(base, 'gallery-first-render', { viewport: { width: 1440, height: 900 }, gallery: true });
+      if (v.ok) {
+        await focusPage(v.page);
+        await v.page.keyboard.press('r');
+        const result = await until(v.page, () => window.__cairn.status().phase === 'result' && window.__cairn.status(), undefined, 30_000);
+        const stillsAtResult = await v.page.evaluate(() => window.__cairn.stills());
+        await v.page.waitForTimeout(1000);
+        const stillsLater = await v.page.evaluate(() => window.__cairn.stills());
+        await v.page.keyboard.press('Escape');
+        const done = await until(v.page, () => document.querySelectorAll('[data-thumb="ready"]').length === 6, undefined, 20_000);
+        metrics.galleryFirstRenderMs = result ? Math.round(result.elapsedMs) : null;
+        check(
+          'gallery: R pressed at once on a first visit renders all 32 samples in under 20 s with the strip shown, draws no still while the result is shown, and the stills finish once it is left',
+          !!result && result.samples === 32 && result.elapsedMs < 20_000 && stillsLater === stillsAtResult && done === true,
+          { elapsedMs: result && Math.round(result.elapsedMs), samples: result?.samples, stillsAtResult, stillsLater, done },
+        );
+      } else check('gallery first-render page becomes ready', false);
+    }
+
+    // ---- An orbit right after the first lit frame, thumbnails pending: 30 fps or better, no still drawn.
+    {
+      const v = await open(base, 'gallery-orbit', { viewport: { width: 1440, height: 900 }, gallery: true });
+      if (v.ok) {
+        const box = await v.page.getByTestId('viewport').boundingBox();
+        const cx = box.x + box.width / 2;
+        const cy = box.y + box.height / 2;
+        const cdp = await v.page.context().newCDPSession(v.page);
+        await v.page.mouse.move(cx, cy);
+        await v.page.mouse.down();
+        const s0 = await v.page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now(), stills: window.__cairn.stills() }));
+        const sent = [];
+        let at200 = null;
+        const t0 = Date.now();
+        for (let i = 0; Date.now() - t0 < 2500; i++) {
+          sent.push(
+            cdp
+              .send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: cx + Math.sin(i / 30) * 180, y: cy + Math.cos(i / 37) * 40, button: 'left', buttons: 1 })
+              .catch(() => {}),
+          );
+          if (at200 === null && Date.now() - t0 >= 200) at200 = await v.page.evaluate(() => window.__cairn.stills());
+          await new Promise((r) => setTimeout(r, 4));
+        }
+        const s1 = await v.page.evaluate(() => ({ f: window.__cairn.frames(), t: performance.now(), stills: window.__cairn.stills() }));
+        await Promise.all(sent);
+        await v.page.mouse.up();
+        await cdp.detach().catch(() => {});
+        const fps = ((s1.f - s0.f) * 1000) / (s1.t - s0.t);
+        metrics.galleryOrbitFps = Math.round(fps * 10) / 10;
+        check(
+          'gallery: orbiting right after the first lit frame, with the thumbnails pending, keeps 30 fps or better and draws no still during the drag',
+          fps >= PREVIEW_FPS_BUDGET && at200 !== null && at200 === s1.stills,
+          { fps: Math.round(fps * 10) / 10, stillsAtStart: s0.stills, stillsAt200ms: at200, stillsAtEnd: s1.stills },
+        );
+      } else check('gallery orbit page becomes ready', false);
+    }
+
+    check('gallery: no request leaves the app origin (samples and thumbnails come from the bundle and the GPU)', outside.length === 0, outside.slice(0, 5));
+  } finally {
+    await closeAll();
+  }
+}
+
+/**
+ * 27. The sample gallery on a cold shader cache (review G1, G9): a browser of its own, so no
+ * program is in its cache, as on a judge's first visit. Every tile shows a still within 5 s of the
+ * first lit frame (the two samples with objects first without them, data-thumb="partial"), and all
+ * six full stills follow once the objects preview program is linked. The times are recorded
+ * (sample-gallery R5.5 is measured on the built app; this runs on the dev server).
+ */
+async function galleryColdChecks(chromium, base) {
+  const { browser } = await launchBrowser(chromium);
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await ctx.addInitScript(() => {
+      window.__thumbSeen = {};
+      const poll = () => {
+        for (const t of document.querySelectorAll('[data-thumb]')) {
+          const k = `${t.dataset.testid}:${t.dataset.thumb}`;
+          if (!(k in window.__thumbSeen)) window.__thumbSeen[k] = performance.now();
+        }
+        requestAnimationFrame(poll);
+      };
+      requestAnimationFrame(poll);
+    });
+    const page = await ctx.newPage();
+    watchConsole(page, 'gallery-cold');
+    await page.goto(base, { waitUntil: 'load' });
+    if (!check('gallery cold cache: the studio becomes ready', await waitReady(page))) return;
+    const full = await page
+      .waitForFunction(() => document.querySelectorAll('[data-thumb="ready"]').length === 6 && performance.now() - window.__cairn.readyAt, null, { timeout: 45_000, polling: 100 })
+      .then((h) => h.jsonValue())
+      .catch(() => null);
+    const r = await page.evaluate(() => {
+      const ready = window.__cairn.readyAt;
+      const first = {};
+      for (const [k, t] of Object.entries(window.__thumbSeen)) {
+        const [id, st] = k.split(':');
+        if (st !== 'pending') first[id] = Math.min(first[id] ?? Infinity, Math.round(t - ready));
+      }
+      return { first, partial: window.__cairn.partialStills(), stills: window.__cairn.stills() };
+    });
+    const shown = Object.values(r.first);
+    const shownMs = shown.length === 6 ? Math.max(...shown) : null;
+    metrics.galleryColdShownMs = shownMs;
+    metrics.galleryColdFullMs = full === null ? null : Math.round(full);
+    check(
+      'gallery cold cache: every tile shows a still within 5 s of the first lit frame (the samples with objects first without them), and all six full stills follow',
+      shownMs !== null && shownMs <= 5000 && full !== null && r.stills - r.partial === 6,
+      { shownMs, fullMs: full === null ? null : Math.round(full), first: r.first, partial: r.partial, stills: r.stills },
+    );
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
 /** Runs one group of checks; an exception fails that group without skipping the others. */
 async function section(name, fn) {
   try {
@@ -2355,6 +3510,8 @@ async function main() {
     const launched = await launchBrowser(chromium);
     browser = launched.browser;
     channel = launched.channel;
+    // Every section runs as a returning visitor of the sample gallery unless it asks otherwise.
+    asReturningVisitors(browser);
     const shared = await run(browser, base);
     await section('studio checks', () => studioChecks(browser, base));
     await section('link checks', () => linkChecks(browser, base, shared));
@@ -2370,6 +3527,11 @@ async function main() {
       await section('object phone check', () => objectPhoneCheck(browser, links));
       await section('object round checks', () => objectRoundChecks(browser, links));
     }
+    await section('shape checks', () => shapeChecks(browser, base));
+    // Last: by now the objects programs are in this browser's shader cache, as on a second visit.
+    await section('gallery checks', () => galleryChecks(browser, base, shared));
+    // A browser of its own, so its shader cache is cold, as on a judge's first visit.
+    await section('gallery cold checks', () => galleryColdChecks(chromium, base));
   } catch (e) {
     fatal = String(e.stack || e.message || e);
   } finally {

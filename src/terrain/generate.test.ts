@@ -2,14 +2,25 @@ import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { HEIGHT_SCALE, HEIGHTMAP_SIZE, WORLD_HALF } from '../scene/constants';
-import { TERRAIN_PRESET_IDS, type TerrainPresetId } from '../scene/types';
-import { generateBase } from './generate';
+import { DEFAULT_SHAPE } from '../scene/defaults';
+import { TERRAIN_PRESET_IDS, type TerrainPresetId, type TerrainShapeState } from '../scene/types';
+import { finishBase, generateBase, generateUnshaped } from './generate';
 import { sampleHeight } from './heightfield';
 import { TERRAIN_PRESETS } from './presets';
 
 const N = HEIGHTMAP_SIZE;
 const seedArb = fc.integer({ min: 0, max: 0xffffffff });
 const presetArb = fc.constantFrom(...TERRAIN_PRESET_IDS);
+const onGrid = (steps: number, max = 1) => fc.integer({ min: 0, max: Math.round(max * steps) }).map((k) => k / steps);
+/** Any shape the Shape sliders can set: in range and on the link grid. */
+const shapeArb: fc.Arbitrary<TerrainShapeState> = fc.record({
+  roughness: onGrid(100, 2),
+  erosion: onGrid(100),
+  terraces: fc.integer({ min: 0, max: 12 }),
+  terraceStrength: onGrid(100),
+});
+/** Every Shape control at its maximum: the costliest pass. */
+const MAX_SHAPE: TerrainShapeState = { roughness: 2, erosion: 1, terraces: 12, terraceStrength: 1 };
 
 function identical(a: Float32Array, b: Float32Array): boolean {
   if (a.length !== b.length) return false;
@@ -17,7 +28,127 @@ function identical(a: Float32Array, b: Float32Array): boolean {
   return true;
 }
 
+/** FNV-1a 32-bit over the little-endian bytes of the array, as 8 hex digits. */
+function terrainChecksum(h: Float32Array): string {
+  const bytes = new Uint8Array(h.buffer, h.byteOffset, h.byteLength);
+  let x = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    x ^= bytes[i];
+    x = Math.imul(x, 0x01000193) >>> 0;
+  }
+  return x.toString(16).padStart(8, '0');
+}
+
+/**
+ * generateBase as it was before terrain shaping existed (captured from that code on Nov 28 and
+ * again on Nov 29, terrain-shaping task 1.1). A neutral shape must reproduce these exactly, so
+ * every link shared before the feature opens on the same terrain. Never update these values:
+ * fix the generator instead.
+ */
+const PINNED: Record<string, string> = {
+  'peaks@1234': 'b9fb2de9',
+  'mesa@1234': 'e71b1c15',
+  'dunes@1234': 'c641268e',
+  'archipelago@1234': '69b6b189',
+  'canyon@1234': '7e290370',
+  'peaks@918273645': '12f025bf',
+  'mesa@918273645': '166ca139',
+  'dunes@918273645': 'f58820de',
+  'archipelago@918273645': 'f5bfe83b',
+  'canyon@918273645': 'b360bafe',
+};
+
 describe('generateBase', () => {
+  it('P6: generateBase is pinned for every preset at seeds 1234 and 918273645', () => {
+    for (const seed of [1234, 918273645]) {
+      for (const preset of TERRAIN_PRESET_IDS) {
+        expect(terrainChecksum(generateBase(seed, preset)), `${preset}@${seed}`).toBe(PINNED[`${preset}@${seed}`]);
+        // The neutral shape is the same terrain, through the cached-base path too.
+        expect(terrainChecksum(generateBase(seed, preset, DEFAULT_SHAPE)), `${preset}@${seed}`).toBe(PINNED[`${preset}@${seed}`]);
+        const neutral = { roughness: 1, erosion: 0, terraces: 5, terraceStrength: 0 };
+        expect(terrainChecksum(finishBase(generateUnshaped(seed, preset), neutral)), `${preset}@${seed}`).toBe(PINNED[`${preset}@${seed}`]);
+      }
+    }
+  });
+
+  it('P2: same seed, preset and shape give the same heightmap', () => {
+    fc.assert(
+      fc.property(seedArb, presetArb, shapeArb, (seed, preset, shape) => {
+        const base = generateUnshaped(seed, preset);
+        const a = finishBase(base, shape);
+        finishBase(base, MAX_SHAPE); // the cached base is never changed by a pass
+        return identical(a, finishBase(base, shape)) && identical(a, generateBase(seed, preset, shape));
+      }),
+      { numRuns: 8 },
+    );
+  });
+
+  it("keeps every shaped map in [0, 1] on the preset's relief (R7.5)", () => {
+    fc.assert(
+      fc.property(seedArb, presetArb, shapeArb, (seed, preset, shape) => {
+        const h = generateBase(seed, preset, shape);
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const v of h) {
+          if (!Number.isFinite(v) || v < 0 || v > 1) return false;
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+        const { relief, talus } = TERRAIN_PRESETS[preset];
+        // Slumping can cut a terraced Dunes crest well below its relief; the others land on it exactly.
+        return lo === 0 && (talus === undefined ? hi === Math.fround(relief) : hi <= Math.fround(relief) && hi > 0);
+      }),
+      { numRuns: 8 },
+    );
+  });
+
+  it('keeps the soft border under any shape (R7.5)', () => {
+    const band = Math.round(N * 0.04);
+    fc.assert(
+      fc.property(seedArb, presetArb, shapeArb, (seed, preset, shape) => {
+        const h = generateBase(seed, preset, shape);
+        for (let y = 0; y < N; y++) {
+          for (let x = 0; x < N; x++) {
+            const d = Math.min(x, y, N - 1 - x, N - 1 - y);
+            const v = h[y * N + x];
+            if (d < 2 && v !== 0) return false;
+            if (d < band && v > 0.3) return false;
+          }
+        }
+        return true;
+      }),
+      { numRuns: 8 },
+    );
+  });
+
+  it('shapes every preset within budget at maximum (fastest of seven)', () => {
+    const finish: Record<string, number> = {};
+    const full: Record<string, number> = {};
+    for (const id of TERRAIN_PRESET_IDS) {
+      const base = generateUnshaped(1234, id);
+      finishBase(base, MAX_SHAPE); // warm up the JIT
+      let bestFinish = Infinity;
+      let bestFull = Infinity;
+      for (let round = 0; round < 7; round++) {
+        let t0 = performance.now();
+        finishBase(base, MAX_SHAPE);
+        bestFinish = Math.min(bestFinish, performance.now() - t0);
+        t0 = performance.now();
+        generateBase(1234 + round, id, MAX_SHAPE);
+        bestFull = Math.min(bestFull, performance.now() - t0);
+      }
+      finish[id] = Math.round(bestFinish * 10) / 10;
+      full[id] = Math.round(bestFull * 10) / 10;
+    }
+    console.log(`[terrain] finishBase at every Shape maximum, fastest of 7 (ms): ${JSON.stringify(finish)}`);
+    console.log(`[terrain] generateBase at every Shape maximum, fastest of 7 (ms): ${JSON.stringify(full)}`);
+    // Budgets 30 and 80 ms on the dev machine (R9.2, R9.3); 2x headroom for the shared CPU.
+    for (const id of TERRAIN_PRESET_IDS) {
+      expect(finish[id], id).toBeLessThan(timingLimit(60));
+      expect(full[id], id).toBeLessThan(timingLimit(150));
+    }
+  }, 60_000);
+
   it('P2: same seed and preset give the same heightmap', () => {
     fc.assert(
       fc.property(seedArb, presetArb, (seed, preset) => identical(generateBase(seed, preset), generateBase(seed, preset))),

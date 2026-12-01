@@ -66,16 +66,26 @@ interface StudioActions {
 
 - **Pointer.** Left drag: orbit with the Orbit tool, sculpt with a sculpt tool. Right drag or Alt-drag: orbit with any tool (the context menu is suppressed over the viewport). Wheel: zoom by scaling distance, with `preventDefault` so the page does not scroll (a trackpad pinch arrives as Ctrl+wheel). Touch: one-finger orbit, two-finger pinch zoom. While a drag is active the preview loop draws every frame. Picking under the cursor uses `screenRay` with `getFrameFit().fovScale`, and a camera change marks the brush ring for a new pick, so the ring stays under a resting pointer.
 - **Camera and history.** Orbit, wheel, keys, trackball and Reset view update the camera with `history: 'skip'`, and every camera or water change passes through `keepEyeAboveWater` in the same update. `startRender` first applies camera input from the same frame, so a wheel tick and `R` together still render. Slider and sun-dome gestures call `endCoalesce()` when they end (pointer up, `change`, key up, blur).
-- **Keyboard.** `1` to `4` tools and `[` `]` brush size (editor only; `[` and `]` by the character typed, AltGr included, key repeat allowed), `R` render (also from a finished result), `Esc` cancel the render, leave the result or close the link box, `Ctrl+Z` or `Cmd+Z` undo, `Ctrl+Shift+Z`, `Cmd+Shift+Z` or `Ctrl+Y` redo. One `keydown` listener on `window` (`src/app/shortcuts.ts`, the pure `shortcutFor` and `keyBelongsToFocus`) leaves text fields every key and a focused `<select>` only the keys it uses. On the focused viewport, arrows orbit and `+` `-` zoom (Shift for larger steps).
+- **Keyboard.** `1` to `4` tools and `[` `]` brush size (editor only; `[` and `]` by the character typed, AltGr included, key repeat allowed), `R` render (also from a finished result), `Esc` does the first of: close the link box, cancel the render or leave the result, clear the selected object, hide the samples strip (`escapeTarget`; the last two since the objects and sample-gallery specs), `Delete` or `Backspace` (without Ctrl, Cmd, Alt or Shift, not held) remove the selected object on the Objects page (objects spec), `Ctrl+Z` or `Cmd+Z` undo, `Ctrl+Shift+Z`, `Cmd+Shift+Z` or `Ctrl+Y` redo. One `keydown` listener on `window` (`src/app/shortcuts.ts`, the pure `shortcutFor` and `keyBelongsToFocus`) leaves text fields every key and a focused `<select>` only the keys it uses. On the focused viewport, arrows orbit and `+` `-` zoom (Shift for larger steps).
 - **Focus around a render.** When the result appears and focus was on Render, the viewport or nowhere, focus moves to Download PNG; when the result or render goes away with the focused button, focus returns to Render.
 
 ### Terrain sync
 
-Keep one live `Float32Array`. When `terrain.seed` or `terrain.preset` change, or the stroke list changes in any way other than appending the stroke just drawn (undo, redo, loading a link), rebuild with `buildHeightmap` and `setHeightmap`. While sculpting, patch with `applyDab` and `updateHeightmap`; on pointer up, append the stroke with one `updateScene` and mark it as already applied so it is not rebuilt.
+Keep one live `Float32Array`. When `terrain.seed`, `terrain.preset` or `terrain.shape` change, or the stroke list changes in any way other than appending the stroke just drawn (undo, redo, loading a link), rebuild with `buildHeightmap` and `setHeightmap` (which re-seats the objects). A change of the shape alone (`onlyShapeChanged`, terrain-shaping spec) waits for the next animation frame, so a Shape drag rebuilds at most once a frame; a render, a pointer press, `addObject` and the test hooks apply a pending one first. While sculpting, patch with `applyDab` and `updateHeightmap`; on pointer up, append the stroke with one `updateScene` and mark it as already applied so it is not rebuilt.
 
 ### Render flow
 
 Render → `startFinalRender({ onProgress })`; progress maps into `RenderStatus`; Cancel or `Esc` → `job.cancel()`; on `done` with a result the view shows Download PNG (`toBlob()` → `cairn-<seed>.png`) and Copy link; Back → `showPreview()`.
+
+### The sample gallery (sample-gallery spec, Nov 29)
+
+The top bar's actions start with the Samples button (`samples-button`, latched while the strip
+shows). The strip (`GalleryStrip`) is the first child of the stage, above the screen: six sample
+tiles and a close control, shown on a first visit that did not arrive on a link and from the button
+at any time; never in the phone viewer. Opening a sample clears the object selection and is one undo step. Escape does the first of:
+the link fallback, the render, the object selection, the strip (`escapeTarget`). In the stacked
+editor up to 900 px wide the top bar puts the scene readout on its own row, as it already did at
+560 px and under, and up to 560 px the Samples pill shows its icon only. The details are in `.kiro/specs/sample-gallery/design.md`.
 
 ## Data Models
 

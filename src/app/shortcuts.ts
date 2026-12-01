@@ -1,6 +1,6 @@
 /**
  * Global keyboard shortcuts: R render, Esc (the link fallback, then the render, then the object
- * selection), 1-4 tools, [ and ] brush size, Delete or Backspace the selected object,
+ * selection, then the samples strip), 1-4 tools, [ and ] brush size, Delete or Backspace the selected object,
  * Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z and Ctrl+Y redo.
  */
 import { useEffect, useRef } from 'react';
@@ -17,17 +17,24 @@ export interface ShortcutHandlers {
   deleteObject(): void;
 }
 
-/** What Escape closes: the first of these that is open (objects spec R9.2, decisions.md item 7). */
-export type EscapeTarget = 'linkFallback' | 'render' | 'selection';
+/**
+ * What Escape closes: the first of these that is open (objects spec R9.2, sample-gallery spec
+ * R3.12, decisions.md item 7): the link fallback, a running or finished render, the object
+ * selection, then the samples strip.
+ */
+export type EscapeTarget = 'linkFallback' | 'render' | 'selection' | 'gallery';
 
 export function escapeTarget(state: {
   linkFallback: boolean;
   renderPhase: RenderStatus['phase'];
   selection: number | null;
+  /** The samples strip is on screen (never in the phone viewer). */
+  galleryOpen?: boolean;
 }): EscapeTarget | null {
   if (state.linkFallback) return 'linkFallback';
   if (state.renderPhase !== 'idle') return 'render';
   if (state.selection !== null) return 'selection';
+  if (state.galleryOpen) return 'gallery';
   return null;
 }
 

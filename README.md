@@ -152,10 +152,36 @@ Primitive objects put simple shapes in the landscape: six kinds (sphere, cube, c
 
 Spec: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/specs/objects/design.md) · [tasks](.kiro/specs/objects/tasks.md)
 
-### Planned (specced, not built yet)
+### Sample gallery
 
-- **Sample gallery**: [requirements](.kiro/specs/sample-gallery/requirements.md) · [design](.kiro/specs/sample-gallery/design.md) · [tasks](.kiro/specs/sample-gallery/tasks.md)
-- **Terrain shaping**: [requirements](.kiro/specs/terrain-shaping/requirements.md) · [design](.kiro/specs/terrain-shaping/design.md) · [tasks](.kiro/specs/terrain-shaping/tasks.md)
+Six ready-made landscapes to start from. On a first visit a strip of them sits above the viewport, and the Samples button in the top bar brings it back at any time. Each tile is a small render of the scene itself, sky, water and material included, and one click opens it as an ordinary scene: Undo returns to what you had, and Copy link shares it like any other scene.
+
+- The sample set
+- Opening a sample
+- The Samples button and the strip
+- The first visit
+- Thumbnails
+- The phone viewer
+- Share links and undo
+- Budgets and compatibility
+
+Spec: [requirements](.kiro/specs/sample-gallery/requirements.md) · [design](.kiro/specs/sample-gallery/design.md) · [tasks](.kiro/specs/sample-gallery/tasks.md)
+
+### Terrain shaping
+
+Terrain shaping gives the generated landscape three character controls that sit between picking a preset and sculpting with the brush: Roughness softens or sharpens the terrain's fine detail, Terraces cuts the land into flat benches (with Flatten setting how flat they are), and Erosion carves gullies along the paths water would take downhill. They run as one deterministic pass over the generated base, before the soft border and before brush strokes are replayed, so the same seed, preset and shape always give the same heightmap in every browser. Every control's default leaves the terrain exactly as it is today, and a scene that does not use them keeps its share link byte for byte.
+
+- Roughness
+- Terraces
+- Erosion
+- The Shape page
+- Undo and the live preview while shaping
+- What presets, Randomize, strokes, samples and links do to the shape
+- Determinism and invariants (P2 extended, P6)
+- Shape in the scene and in share links (P1 extended)
+- Budgets
+
+Spec: [requirements](.kiro/specs/terrain-shaping/requirements.md) · [design](.kiro/specs/terrain-shaping/design.md) · [tasks](.kiro/specs/terrain-shaping/tasks.md)
 <!-- features:end -->
 
 ## Controls
@@ -163,6 +189,7 @@ Spec: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/spec
 | Input | Action |
 | --- | --- |
 | Drag in the viewport | Orbit the camera (Orbit tool) or sculpt (Raise, Lower, Smooth) |
+| Click or drag an object (Objects page) | Select it, or move it across the land; a click on empty ground clears the selection |
 | Right-drag or Alt-drag | Orbit the camera with any tool |
 | Mouse wheel, trackpad pinch | Zoom |
 | One-finger drag, two-finger pinch (touch) | Orbit, zoom |
@@ -172,12 +199,18 @@ Spec: [requirements](.kiro/specs/objects/requirements.md) · [design](.kiro/spec
 | Arrow keys on the sky dome | Turn the sun around the dome and raise or lower it (Shift for bigger steps) |
 | Drag or arrow keys on the View trackball | Orbit the camera |
 | `R` | Render (again from a finished render) |
-| `Esc` | Cancel the render, leave a finished one, or close the link box |
+| `Esc` | The first of: close the link box, cancel the render or leave a finished one, clear the selected object, hide the samples strip |
+| `Delete` or `Backspace` | Remove the selected object (Objects page) |
 | `Ctrl+Z` (`Cmd+Z`) | Undo |
 | `Ctrl+Shift+Z` (`Cmd+Shift+Z`) or `Ctrl+Y` | Redo |
 
 The shortcuts keep working after you pick a Preview quality from its drop-down; only text
 fields keep every key to themselves.
+
+The Samples button at the left of the top bar shows a strip of six ready-made scenes above the
+viewport (it is already open on a first visit that did not come from a shared link); one click
+opens a sample as one undo step, and Undo returns to your scene. Each tile is a small render of
+the sample itself.
 
 Picking a terrain preset also frames the camera for it (spires low over the water, tablelands
 and gorges from higher up, a low close view over the dunes), and Dunes brings Sandstone with
@@ -200,7 +233,9 @@ into one scrolling column.
   each pixel, one fragment shader casts a camera ray, marches it across the heightfield until
   it dips below the surface, and refines the hit. The same shader blends the material by
   height and slope, marches a second ray towards the sun for shadows, reflects rays that hit
-  the water, and fades distance into haze.
+  the water, and fades distance into haze, clouds and ground fog. Placed objects (spheres,
+  cubes, cylinders, cones, rings and cairns) are signed distance functions traced in the same
+  shader, so they cast and catch shadows, show in the water and fade into the haze.
 - **One shader, two speeds.** The live preview and the final render compile the same shader
   source. The preview takes fewer steps and one sample per pixel; the final render takes more
   steps and many samples, so the preview and the final frame cannot drift apart. While you
@@ -216,8 +251,8 @@ into one scrolling column.
 - **Jittered accumulation.** After the first full pass, each further pass shifts every
   pixel's sample by a sub-pixel offset and adds it into a float accumulation buffer. The
   average is the anti-aliased image, which is read back once and saved as a PNG.
-- **Share links.** The scene (seed, preset, brush strokes, sky, sun, haze, material, water,
-  camera) is JSON, deflated against a fixed preset dictionary and base64url-encoded into the
+- **Share links.** The scene (seed, preset, terrain shape, brush strokes, sky, sun, haze,
+  clouds and fog, material, water, placed objects, camera) is JSON, deflated against a fixed preset dictionary and base64url-encoded into the
   URL hash (`#scene=...`), which browsers never send to a server. Terrain generation uses only
   exactly-rounded arithmetic, so the link rebuilds the same landscape in any browser. A link
   that a chat app decorated with a trailing `.` or `)` still opens; one that cannot be read
@@ -258,7 +293,12 @@ Land and Objects pages, adding a sphere at the frame's centre and rendering it, 
 size and lift as one undo step each, clicking and dragging objects in the viewport, Delete and
 Escape, sculpting under an object, links with objects on the desktop and the phone, twelve of
 the largest objects orbiting at 30 fps and rendering in under 20 s, and the Objects page
-fitting the rack at four laptop sizes, plus the checks from their verification round): 113 checks in all. It prints a JSON summary and exits
+fitting the rack at four laptop sizes, plus the checks from their verification round), terrain
+shaping (the Sculpt slab's Brush and Shape pages at seven sizes, one undo step per Shape drag with
+the heightmap restored exactly, shaped links on the desktop and the phone, the preview's frame rate
+while Roughness and Erosion are dragged) and the sample gallery (the strip at laptop and stacked
+sizes, opening a sample as one undo step, the first visit, the phone viewer, the thumbnails, and
+on a browser of its own a still on every tile on a cold shader cache): 163 checks in all. It prints a JSON summary and exits
 non-zero on any failure; add `--shots` to save screenshots to `shots/`.
 Both scripts use the Chrome or Edge already installed on the machine.
 
@@ -276,8 +316,9 @@ works on Cloudflare Pages or any static host without changes.
 The `.kiro/` directory holds the project's Kiro setup, and `KIRO_LOG.md` records day by day
 how it was used.
 
-- **Specs** (`.kiro/specs/`): one spec per feature (terrain, sky, materials, renderer, export,
-  app-shell), each with `requirements.md` (user stories and EARS acceptance criteria traced to
+- **Specs** (`.kiro/specs/`): one spec per feature, ten in all (terrain, sky, materials,
+  renderer, export and app-shell for the core loop; atmosphere, objects, sample-gallery and
+  terrain-shaping for the stretch goals), each with `requirements.md` (user stories and EARS acceptance criteria traced to
   the PRD's done-when lines), `design.md` (architecture, interfaces, data models, error
   handling, testing strategy) and `tasks.md` (an implementation plan whose tasks reference
   requirement numbers and are ticked as work is confirmed).
@@ -296,16 +337,17 @@ how it was used.
 - **MCP** (`.kiro/settings/mcp.json`): the Chrome DevTools MCP server, so Kiro can load the
   app, read shader errors from the console, capture render screenshots and check that the app
   makes no external requests.
-- **Property-based tests**: five properties taken from spec acceptance criteria, each named by
+- **Property-based tests**: six properties taken from spec acceptance criteria, each named by
   its id in the test title.
 
   | Id | Property | Test |
   | --- | --- | --- |
   | P1 | Saving a scene to a link and loading it back gives the same scene | `src/scene/serialize.test.ts` |
-  | P2 | The same seed and preset always produce the same heightmap | `src/terrain/generate.test.ts` |
+  | P2 | The same seed, preset and terrain shape always produce the same heightmap | `src/terrain/generate.test.ts` |
   | P3 | No brush stroke pushes a height outside 0 to 1 | `src/terrain/brush.test.ts` |
   | P4 | Material blend weights sum to 1 at every height and slope | `src/materials/blend.test.ts` |
   | P5 | A scene's placed objects survive the link round trip, in order | `src/scene/serialize.test.ts` |
+  | P6 | The terrain shape pass changes nothing at a neutral shape and keeps every height in 0 to 1 | `src/terrain/shape.test.ts`, `src/terrain/generate.test.ts` |
 
 - **Build log** (`KIRO_LOG.md`): what was specced and what was vibe-coded each day, a prompt
   that worked, and where Kiro went wrong and how steering fixed it.

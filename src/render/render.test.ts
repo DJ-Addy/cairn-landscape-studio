@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import { assembleShader, toHalf } from './gl';
+import { assembleShader, flipRows, toHalf } from './gl';
 import { jitter } from './finalJob';
 import { buildSceneUniforms, cloudAltitudeScale, effectiveCloudCover, OVERCAST_COVER, overcastLight } from './uniforms';
 import { OBJ_FLOATS, OBJ_MAT_FLOATS, OBJECT_MATERIAL_DATA, packObjects, seatObjects } from './objectUniforms';
@@ -332,5 +332,22 @@ describe('render helpers', () => {
     expect(MATERIAL_IDS.map((id) => MATERIALS[id].label)).toEqual(['Alpine', 'Sandstone', 'Basalt', 'Tundra', 'Moonstone']);
     for (const id of SKY_PRESET_IDS) expect(SKY_PRESETS[id].swatch).toMatch(/gradient\(/);
     for (const id of MATERIAL_IDS) expect(MATERIALS[id].swatch).toMatch(/radial-gradient\(/);
+  });
+});
+
+describe('flipRows (sample gallery stills)', () => {
+  it('flipRows turns bottom-up rows into top-down rows', () => {
+    // 3 x 2: readPixels gives the bottom row first.
+    const bottomUp = new Uint8Array([
+      ...[1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255],
+      ...[7, 7, 7, 255, 8, 8, 8, 255, 9, 9, 9, 255],
+    ]);
+    const copy = bottomUp.slice();
+    const out = flipRows(bottomUp, 3, 2);
+    expect(out).toBeInstanceOf(Uint8ClampedArray);
+    expect(out.length).toBe(3 * 2 * 4);
+    expect([...out]).toEqual([...[7, 7, 7, 255, 8, 8, 8, 255, 9, 9, 9, 255], ...[1, 1, 1, 255, 2, 2, 2, 255, 3, 3, 3, 255]]);
+    expect(bottomUp).toEqual(copy);
+    expect([...flipRows(new Uint8Array([4, 5, 6, 7]), 1, 1)]).toEqual([4, 5, 6, 7]);
   });
 });

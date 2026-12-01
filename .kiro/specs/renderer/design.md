@@ -145,6 +145,19 @@ Tiles are drawn in scanline order from the top of the image down. Each animation
 
 Resolve the accumulation into an `RGBA8` sRGB target once, `readPixels`, flip rows (GL's origin is bottom-left) and encode a PNG of the job size; `toBlob()` encodes lazily and caches the blob.
 
+### Gallery stills (sample-gallery spec, Nov 29)
+
+`CairnRenderer.startStill(scene, heights, w, h)` draws a still of another scene into the renderer's
+own offscreen RGBA8 target with the preview program that scene needs (the objects preview program
+once the background queue has linked it; a still never starts a compile), at fovScale 1, one centred
+sample and no brush, over its own height texture, and queues an asynchronous readback (a pixel-pack
+buffer and a fence); `readStill()` returns `pending` until the fence signals, then the pixels,
+flipped to top-down rows (`flipRows` in gl.ts). The canvas, the live height texture and the live
+uniforms are never touched: the still's program loses its `programVersions` entry, so the next
+preview frame applies the live uniforms again. `renderStill` does both steps blocking, for
+`render-test.html#still=<id>`. Measured on Nov 29 at 512 x 288: 1.7-2.7 ms of main-thread time for
+the two calls (7.8-15.6 ms with a blocking readback), the live preview unchanged.
+
 ## Data Models
 
 - The renderer stores no scene state of its own beyond the uniform table built in `setScene` and the frozen copy held by a running job.

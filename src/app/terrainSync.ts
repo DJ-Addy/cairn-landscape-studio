@@ -1,12 +1,12 @@
 /**
  * Keeps one live heightmap in step with the scene's terrain.
  *
- * The map is rebuilt (generateBase + every stroke) when the seed or preset changes, or when
+ * The map is rebuilt (generateBase + every stroke) when the seed, preset or shape changes, or when
  * the stroke list changes in any way other than "the stroke we just drew was appended":
  * undo, redo and opening a link all rebuild. The stroke being drawn is applied to the live
  * map dab by dab while dragging, so appending it afterwards must not rebuild.
  */
-import { buildHeightmap } from '../terrain';
+import { buildHeightmap, shapesEqual } from '../terrain';
 import type { BrushStroke, TerrainState } from '../scene/types';
 
 export function strokesEqual(a: BrushStroke, b: BrushStroke): boolean {
@@ -20,6 +20,14 @@ export function strokesEqual(a: BrushStroke, b: BrushStroke): boolean {
 function listsEqual(a: readonly BrushStroke[], b: readonly BrushStroke[], count: number): boolean {
   for (let i = 0; i < count; i++) if (!strokesEqual(a[i], b[i])) return false;
   return true;
+}
+
+/**
+ * Only the shape differs: the same seed, preset and stroke list (by reference). The engine
+ * defers such a change to the next animation frame, so a Shape drag rebuilds once per frame.
+ */
+export function onlyShapeChanged(a: TerrainState, b: TerrainState): boolean {
+  return a.seed === b.seed && a.preset === b.preset && a.strokes === b.strokes && !shapesEqual(a.shape, b.shape);
 }
 
 export class TerrainSync {
@@ -48,7 +56,7 @@ export class TerrainSync {
     const expected = this.expected;
     this.expected = null;
     this.terrain = next;
-    if (next.seed === prev.seed && next.preset === prev.preset) {
+    if (next.seed === prev.seed && next.preset === prev.preset && shapesEqual(next.shape, prev.shape)) {
       if (next.strokes === prev.strokes) return false;
       const n = prev.strokes.length;
       if (

@@ -56,8 +56,11 @@ function dome(kit: NoiseKit, inner: number, reach: number): Field {
   };
 }
 
-/** Smooth terraces: flat treads joined by S-shaped risers occupying `riser` of each step. */
-function terrace(x: number, steps: number, riser: number): number {
+/**
+ * Smooth terraces: flat treads joined by S-shaped risers occupying `riser` of each step. Canyon's
+ * strata use it, and so does the Terraces control (src/terrain/shape.ts).
+ */
+export function terraceValue(x: number, steps: number, riser: number): number {
   const t = x * steps;
   const k = Math.floor(t);
   return (k + smoothstep(1 - riser, 1, t - k)) / steps;
@@ -211,7 +214,7 @@ const canyon: TerrainPresetDef = {
       const tributary = (1 - smoothstep(0.05, 0.24, c2)) * (1 - smoothstep(0.25, 0.7, c1));
       const h = plateau[i] * (1 - 0.8 * Math.max(gorge, 0.8 * tributary));
       // Horizontal strata: every wall, gorge or rim, steps at the same absolute heights.
-      const strata = 0.75 * terrace(h, 7, 0.45) + 0.25 * h;
+      const strata = 0.75 * terraceValue(h, 7, 0.45) + 0.25 * h;
       return strata + 0.012 * ridged(rough, u * 13, v * 13, 3, 2);
     };
   },

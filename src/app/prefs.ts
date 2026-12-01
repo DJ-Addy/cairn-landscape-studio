@@ -48,3 +48,27 @@ export function savePrefs(prefs: Prefs): void {
     // Not persisted; nothing else depends on it.
   }
 }
+
+/**
+ * The sample gallery's strip (sample-gallery spec): set once this browser has met it, by hiding
+ * the strip or opening a sample, so later visits start with it hidden.
+ */
+export const GALLERY_DISMISSED_KEY = 'cairn.gallery.dismissed';
+
+/** True when the key holds '1'; false when it is missing, or storage is unavailable or throws. */
+export function loadGalleryDismissed(): boolean {
+  try {
+    return window.localStorage.getItem(GALLERY_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Writes '1'; a storage that throws is ignored (the strip stays hidden for this page load). */
+export function saveGalleryDismissed(): void {
+  try {
+    window.localStorage.setItem(GALLERY_DISMISSED_KEY, '1');
+  } catch {
+    // Not persisted; the strip may show again on the next visit.
+  }
+}

@@ -1,0 +1,247 @@
+/* ---------- The sample gallery's strip (sample-gallery spec) ----------
+   A recessed well of six sample tiles at the top of the stage, above the viewport's screen. It
+   takes its height from the stage, never from a rack, and is at most 84, 68 or 54 px tall by
+   height tier, which the 16:9 frame's letterbox absorbs at the tested window sizes. */
+
+.stage--samples {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.gallery-strip {
+  /* Tile height: the strip is this plus its 6 px padding above and below. */
+  --sample-tile-h: 72px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 6px 6px 4px;
+  border-radius: 14px;
+  background:
+    var(--brushed),
+    linear-gradient(180deg, #1a1b1e 0%, #222327 100%);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.75),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 1px 0 1px rgba(255, 255, 255, 0.05);
+}
+
+/* An engraved caption running up the strip's left edge. */
+.gallery-strip__label {
+  flex: none;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 8.5px;
+  letter-spacing: 0.2em;
+  color: var(--ink-3);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.8);
+}
+
+/* Six tiles share the row; when they cannot all be 72 px wide, the row scrolls inside the strip. */
+.gallery-strip__row {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  /* Room for the keyboard focus ring (2 px at a 3 px offset, so 5 px outside a tile) and the lit
+     tile's ring and bead, which the scrolling row would otherwise clip; the strip's own 6 px
+     padding takes it, so the strip keeps its height. */
+  padding: 5px;
+  margin: -5px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: #6c6f77 transparent;
+}
+
+.tile--sample {
+  flex: 1 1 0;
+  min-width: 72px;
+  max-width: calc(var(--sample-tile-h) * 16 / 9);
+  aspect-ratio: 16 / 9;
+  padding: 2px;
+  border-radius: 9px;
+  /* The caption fits itself to the tile's width (below). */
+  container-type: inline-size;
+}
+
+/* Tiles at their widest leave spare room in a wide strip: share it on both sides. Auto margins,
+   not justify-content, so a row that scrolls still starts at its first tile. */
+.tile--sample:first-child {
+  margin-left: auto;
+}
+
+.tile--sample:last-child {
+  margin-right: auto;
+}
+
+.tile--sample .tile__img {
+  border-radius: 7px;
+  background-size: cover;
+  background-position: center;
+}
+
+/* A placeholder is the sample's sky swatch, resting until its still arrives. */
+.tile--sample .tile__img.is-pending {
+  filter: saturate(0.8) brightness(0.8);
+}
+
+.tile--sample .tile__caption {
+  left: 2px;
+  right: 2px;
+  bottom: 2px;
+  padding: 6px 3px 3px;
+  border-radius: 0 0 7px 7px;
+  font-size: 8.5px;
+  letter-spacing: 0.04em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The caption is a tile's only visible name: on a narrow tile (a short or narrow window) it
+   drops the capitals and the tracking, so "Obsidian Shore" still fits a 72 px tile whole. */
+@container (max-width: 100px) {
+  .tile--sample .tile__caption {
+    padding-left: 1px;
+    padding-right: 1px;
+    letter-spacing: 0;
+    text-transform: none;
+  }
+}
+
+.tile--sample::after {
+  top: -1px;
+  right: -1px;
+  width: 7px;
+  height: 7px;
+}
+
+.gallery-strip > .gel {
+  flex: none;
+}
+
+/* The Samples button stays lit while the strip it opened is shown. */
+.gel[aria-expanded='true'] {
+  transform: translateY(1px);
+  color: var(--amber-hi);
+  background: linear-gradient(180deg, #1d1e21 0%, #27292d 55%, #303237 100%);
+  box-shadow:
+    inset 0 2px 5px rgba(0, 0, 0, 0.75),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06),
+    0 0 0 1px rgba(0, 0, 0, 0.78),
+    0 1px 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.gel[aria-expanded='true']::after {
+  opacity: 0.18;
+}
+
+.gel[aria-expanded='true'] .icon {
+  filter: drop-shadow(0 0 3px rgba(255, 186, 90, 0.95));
+}
+
+/* The height tiers keep the desktop studio's 16:9 frame its size (the letterbox absorbs the
+   strip). They apply to the three-column studio only (wider than 900 px and taller than 540 px):
+   in the stacked editor the page grows by the strip instead, so its tiles keep their full size. */
+@media (max-height: 700px) and (min-width: 901px) and (min-height: 541px) {
+  .gallery-strip {
+    --sample-tile-h: 56px;
+  }
+}
+
+@media (max-height: 600px) and (min-width: 901px) and (min-height: 541px) {
+  .gallery-strip {
+    --sample-tile-h: 42px;
+    padding-left: 6px;
+  }
+
+  /* The engraved caption is taller than a 42 px tile: the region keeps its name, the strip its height. */
+  .gallery-strip__label {
+    display: none;
+  }
+
+  .tile--sample .tile__caption {
+    padding-top: 4px;
+    font-size: 8px;
+  }
+}
+
+/* The stacked editor: the screen keeps the height it has without the strip, and the page, which
+   scrolls here, grows by the strip instead. */
+@media (max-width: 900px), (max-height: 540px) {
+  .studio:not(.studio--narrow) .stage.stage--samples {
+    height: auto;
+  }
+
+  .studio:not(.studio--narrow) .stage--samples > .screen {
+    flex: none;
+    height: clamp(200px, calc((100vw - 52px) * 0.5625 + 28px), 62vh);
+  }
+}
+
+/* The Samples pill needs the top bar's room in the stacked editor: the scene readout takes its own
+   row under the wordmark and the buttons, as it already does at 560 px and under. */
+@media (max-width: 900px) {
+  .studio:not(.studio--narrow) .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding-top: 2px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__scene {
+    order: 3;
+    flex: 1 0 100%;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions {
+    margin-left: auto;
+  }
+}
+
+/* Up to 560 px wide the Samples pill shows only its icon (its label stays its accessible name),
+   so the actions keep to the wordmark's row and the readout to the row under it. */
+@media (max-width: 560px) {
+  .studio:not(.studio--narrow) .topbar__actions .gel--pill[data-testid='samples-button'] {
+    padding: 0 11px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions .gel--pill[data-testid='samples-button'] .gel__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Narrower still, the Samples pill costs a divider and a gap: the actions drop their dividers and
+   close up to stay on the wordmark's row (from about 475 px, and from 380 px down with the
+   wordmark's tag gone; between, the row was already too short for the wordmark and the actions). */
+@media (max-width: 500px) {
+  .studio:not(.studio--narrow) .topbar__actions {
+    gap: 6px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions .topbar__divider {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .studio:not(.studio--narrow) .topbar {
+    gap: 8px;
+  }
+
+  .studio:not(.studio--narrow) .topbar__actions {
+    gap: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile--sample .tile__img.is-pending {
+    animation: none;
+  }
+}

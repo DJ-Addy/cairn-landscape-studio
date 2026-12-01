@@ -1,12 +1,13 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { applyStroke, buildHeightmap, dabSpacing, dabWork } from '../terrain';
+import { DEFAULT_SHAPE } from '../scene/defaults';
 import type { BrushMode, BrushStroke, TerrainState } from '../scene/types';
 import { capStrokes, MAX_STROKE_POINTS, MAX_STROKE_WORK } from '../scene/validate';
 import { budgetFits, StrokeRecorder, strokeBudget } from './strokeRecorder';
-import { TerrainSync } from './terrainSync';
+import { onlyShapeChanged, TerrainSync } from './terrainSync';
 
-const BASE: TerrainState = { seed: 1234, preset: 'peaks', strokes: [] };
+const BASE: TerrainState = { seed: 1234, preset: 'peaks', strokes: [], shape: DEFAULT_SHAPE };
 const BASE_MAP = buildHeightmap(BASE);
 
 describe('live sculpting', () => {
@@ -134,6 +135,37 @@ describe('terrain sync', () => {
     const sync = new TerrainSync(BASE);
     expect(sync.sync({ ...BASE })).toBe(false);
     expect(sync.sync({ ...BASE, seed: 99 })).toBe(true);
-    expect(sync.sync({ seed: 99, preset: 'mesa', strokes: [] })).toBe(true);
+    expect(sync.sync({ seed: 99, preset: 'mesa', strokes: [], shape: DEFAULT_SHAPE })).toBe(true);
+  });
+
+  it('rebuilds on a shape-only change, to the shaped heightmap', () => {
+    const sculpted: TerrainState = { ...BASE, strokes: [{ mode: 'raise', radius: 10, strength: 0.5, points: [128, 128, 130, 129] }] };
+    const sync = new TerrainSync(sculpted);
+    const next = { ...sculpted, shape: { ...DEFAULT_SHAPE, roughness: 1.6, terraces: 5 } };
+    expect(sync.sync(next)).toBe(true);
+    expect(sync.heights).toEqual(buildHeightmap(next));
+    // An equal shape in a new object is not a change.
+    expect(sync.sync({ ...next, shape: { ...next.shape } })).toBe(false);
+  });
+
+  it('still skips the rebuild for the stroke it just drew under a shape', () => {
+    const shaped: TerrainState = { ...BASE, shape: { ...DEFAULT_SHAPE, terraces: 6 } };
+    const sync = new TerrainSync(shaped);
+    const stroke: BrushStroke = { mode: 'lower', radius: 8, strength: 0.4, points: [90, 90] };
+    applyStroke(sync.heights, stroke);
+    const live = sync.heights;
+    sync.expectAppend(stroke);
+    expect(sync.sync({ ...shaped, strokes: [stroke] })).toBe(false);
+    expect(sync.heights).toBe(live);
+    expect(live).toEqual(buildHeightmap({ ...shaped, strokes: [stroke] }));
+  });
+
+  it('onlyShapeChanged is true only when the shape alone differs', () => {
+    const shape = { ...DEFAULT_SHAPE, erosion: 0.3 };
+    expect(onlyShapeChanged(BASE, { ...BASE, shape })).toBe(true);
+    expect(onlyShapeChanged(BASE, { ...BASE, shape: { ...DEFAULT_SHAPE } })).toBe(false);
+    expect(onlyShapeChanged(BASE, { ...BASE, shape, strokes: [] })).toBe(false); // a new stroke list
+    expect(onlyShapeChanged(BASE, { ...BASE, shape, seed: 7 })).toBe(false);
+    expect(onlyShapeChanged(BASE, { ...BASE, shape, preset: 'mesa' })).toBe(false);
   });
 });

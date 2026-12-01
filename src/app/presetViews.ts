@@ -1,5 +1,8 @@
-import type { CameraState, MaterialId, Scene, TerrainPresetId } from '../scene/types';
+import { DEFAULT_SHAPE } from '../scene/defaults';
+import type { CameraState, MaterialId, Scene, TerrainPresetId, TerrainShapeState } from '../scene/types';
+import { normalizeShape } from '../scene/validate';
 import { TERRAIN_PRESETS } from '../terrain/presets';
+import { shapesEqual } from '../terrain/shape';
 import { withFogForTerrain } from './skySun';
 
 /**
@@ -36,11 +39,11 @@ export interface PresetLook {
  */
 export const PRESET_LOOKS: Partial<Record<TerrainPresetId, PresetLook>> = {
   // The dune field tops out at relief 0.18; at 0.08 the troughs flood into lagoons between the ridges.
-  dunes: { material: 'sandstone', water: false, waterLevel: 0.08, note: 'Starts afresh in Sandstone, water off; objects stay.' },
+  dunes: { material: 'sandstone', water: false, waterLevel: 0.08, note: 'Starts afresh in Sandstone, water off, Shape reset; objects stay.' },
 };
 
 /** The preset hint's note when the preset brings no look of its own. */
-export const PRESET_DEFAULT_NOTE = 'Starts afresh at this seed; objects stay.';
+export const PRESET_DEFAULT_NOTE = 'Starts afresh at this seed, Shape reset; objects stay.';
 
 /**
  * The scene with the water switched on or off. Switching it on never drowns the whole terrain:
@@ -56,27 +59,40 @@ export function withWaterSwitched(s: Scene, enabled: boolean): Scene {
 
 /**
  * The scene after Randomize: a fresh terrain of the same preset at a new seed, sculpting
- * cleared. Everything else stays, the placed objects included (objects spec R10.1): they keep
- * their (u, v) and the renderer seats them on the new ground.
+ * cleared. Everything else stays: the terrain shape (terrain-shaping R6.2, so Randomize explores
+ * seeds under the shape the user set) and the placed objects (objects spec R10.1), which keep
+ * their (u, v) while the renderer seats them on the new ground.
  */
 export function withTerrainSeed(s: Scene, seed: number): Scene {
-  return { ...s, terrain: { seed, preset: s.terrain.preset, strokes: [] } };
+  return { ...s, terrain: { ...s.terrain, seed, strokes: [] } };
 }
 
 /**
- * The scene after picking a terrain preset: a fresh terrain at the current seed, the preset's
- * framing (yaw kept) and its suggested look, and any fog moved to keep its share of the new
- * land (withFogForTerrain), all in one update, so one undo step. Placed objects stay where they
- * are (objects spec R10.1) and sit on the new ground.
+ * The scene after picking a terrain preset: a fresh terrain at the current seed with the shape
+ * reset to DEFAULT_SHAPE (terrain-shaping R6.1: a pick starts afresh, as the tile shows), the
+ * preset's framing (yaw kept) and its suggested look, and any fog moved to keep its share of the
+ * new land (withFogForTerrain), all in one update, so one undo step. Placed objects stay where
+ * they are (objects spec R10.1) and sit on the new ground.
  */
 export function withTerrainPreset(s: Scene, id: TerrainPresetId): Scene {
   const look = PRESET_LOOKS[id];
   return {
     ...s,
-    terrain: { seed: s.terrain.seed, preset: id, strokes: [] },
+    terrain: { seed: s.terrain.seed, preset: id, strokes: [], shape: DEFAULT_SHAPE },
     camera: { ...s.camera, ...PRESET_VIEWS[id] },
     material: look?.material && look.material !== s.material.id ? { id: look.material } : s.material,
     water: look?.water !== undefined && look.water !== s.water.enabled ? { ...s.water, enabled: look.water } : s.water,
     sky: withFogForTerrain(s.sky, s.terrain.preset, id),
   };
+}
+
+/**
+ * Some Shape values changed (a Shape slider), clamped and snapped like a link (normalizeShape),
+ * so the in-memory scene always reopens exactly from its link. Returns the same scene when
+ * nothing changes, so the store records no empty undo step.
+ */
+export function withShape(s: Scene, patch: Partial<TerrainShapeState>): Scene {
+  const shape = normalizeShape({ ...s.terrain.shape, ...patch });
+  if (shapesEqual(shape, s.terrain.shape)) return s;
+  return { ...s, terrain: { ...s.terrain, shape } };
 }

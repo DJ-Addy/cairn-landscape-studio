@@ -11,6 +11,7 @@ import { FINAL_RENDER_HEIGHT, FINAL_RENDER_WIDTH } from '../scene/constants';
 import { GelButton, SlabPager } from './controls';
 import { formatFps } from './format';
 import { FrameGuides } from './FrameGuides';
+import { GalleryStrip } from './GalleryStrip';
 import { HintStrip } from './HintStrip';
 import { Icon } from './icons';
 import { MaterialPanel } from './MaterialPanel';
@@ -41,6 +42,9 @@ interface StudioProps {
 }
 
 function sceneTitle(model: StudioModel): string {
+  // A sample shows its own name while the scene is still that sample, apart from the camera.
+  const sample = model.gallery.openedId ? model.gallery.samples.find((s) => s.id === model.gallery.openedId) : undefined;
+  if (sample) return sample.name;
   const terrain = model.terrain.presets.find((p) => p.id === model.terrain.preset)?.label ?? model.terrain.preset;
   const sky = model.sky.presets.find((p) => p.id === model.sky.preset)?.label ?? model.sky.preset;
   return `${terrain} · ${sky}`;
@@ -223,6 +227,7 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
   useRenderFocus(model.render.phase, root);
   const land = model.leftPage === 'land';
   const { pager, ids } = useLeftPager(model.leftPage, actions.onLeftPage);
+  const samplesRef = useRef<HTMLButtonElement>(null);
   return (
     <div className="studio" ref={root}>
       <h1 className="sr-only">Cairn landscape studio</h1>
@@ -232,6 +237,9 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
         onUndo={actions.onUndo}
         onRedo={actions.onRedo}
         onCopyLink={actions.onCopyLink}
+        samplesOpen={model.gallery.open}
+        samplesRef={samplesRef}
+        onToggleSamples={actions.onToggleGallery}
       />
       <aside className="rack rack--left" aria-label="Terrain and surface" data-page={model.leftPage}>
         <TerrainPanel
@@ -248,6 +256,9 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
           onTool={actions.onTool}
           onRadius={actions.onBrushRadius}
           onStrength={actions.onBrushStrength}
+          shape={model.terrain.shape}
+          onShape={actions.onShape}
+          onShapeCommit={actions.onSliderCommit}
           id={ids.sculpt}
           hidden={!land}
         />
@@ -274,7 +285,17 @@ function DesktopStudio({ model, actions, viewport }: Omit<StudioProps, 'layout'>
           onLevelCommit={actions.onSliderCommit}
         />
       </aside>
-      <main className="stage" aria-label="Viewport">
+      <main className={model.gallery.open ? 'stage stage--samples' : 'stage'} aria-label="Viewport">
+        {/* The samples strip takes height from the stage, never from a rack (sample-gallery spec R3.4). */}
+        {model.gallery.open && (
+          <GalleryStrip
+            samples={model.gallery.samples}
+            openedId={model.gallery.openedId}
+            returnFocusTo={samplesRef}
+            onOpen={actions.onOpenSample}
+            onDismiss={actions.onDismissGallery}
+          />
+        )}
         <Screen model={model} actions={actions} viewport={viewport} compact={false} />
       </main>
       <aside className="rack rack--right" aria-label="Sky, view and render">

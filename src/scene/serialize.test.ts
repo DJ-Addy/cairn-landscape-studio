@@ -3,7 +3,7 @@ import { deflateSync, strToU8 } from 'fflate';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { OBJECT_COUNT_MAX } from './constants';
-import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_SCENE, DEFAULT_SHAPE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
 import {
   base64UrlToBytes,
@@ -35,6 +35,8 @@ const GOLDEN_SCENE: Scene = {
       { mode: 'raise', radius: 14, strength: 0.4, points: [100, 100, 102, 101, 104, 103] },
       { mode: 'smooth', radius: 8, strength: 0.3, points: [60, 180, 61, 182] },
     ],
+    // The first release had no terrain shape: a link without one opens with the neutral default.
+    shape: DEFAULT_SHAPE,
   },
   // The first release had no atmosphere: a link without one opens with the neutral default.
   sky: { preset: 'dusk', sun: { azimuth: 250.5, elevation: 6.2 }, haze: 0.48, atmosphere: DEFAULT_ATMOSPHERE },
@@ -228,6 +230,39 @@ describe('share link encoding', () => {
       }),
       { numRuns: 300 },
     );
+  });
+
+  it('P1: a default shape stays out of the link whatever the atmosphere holds', () => {
+    // An older link has no shape at all: with the default shape a scene encodes to exactly its bytes.
+    const foggy = normalizeScene({ ...GOLDEN_SCENE, sky: { ...GOLDEN_SCENE.sky, atmosphere: FOGGY_ATMOSPHERE } });
+    const { shape: _none, ...unshapedTerrain } = foggy.terrain;
+    expect(encodeScene({ ...foggy, terrain: unshapedTerrain } as Scene)).toBe(encodeScene(foggy));
+    const both = normalizeScene({ ...GOLDEN_OBJECTS_SCENE, sky: { ...DEFAULT_SCENE.sky, atmosphere: FOGGY_ATMOSPHERE } });
+    const { shape: _gone, ...bareTerrain } = both.terrain;
+    expect(encodeScene({ ...both, terrain: bareTerrain } as Scene)).toBe(encodeScene(both));
+    // A set shape travels, with or without the other blocks, and comes back.
+    for (const s of [foggy, both, GOLDEN_SCENE, DEFAULT_SCENE]) {
+      const shaped = normalizeScene({ ...s, terrain: { ...s.terrain, shape: { ...DEFAULT_SHAPE, terraces: 6 } } });
+      expect(encodeScene(shaped)).not.toBe(encodeScene(s));
+      expect(decodeScene(encodeScene(shaped))).toEqual(shaped);
+      expect(decodeScene(encodeScene(s))?.terrain.shape).toEqual(DEFAULT_SHAPE);
+    }
+    // Changing any one value from its default puts the whole block in the link.
+    for (const patch of [{ roughness: 0.99 }, { erosion: 0.01 }, { terraces: 1 }, { terraceStrength: 0 }]) {
+      const s = normalizeScene({ ...DEFAULT_SCENE, terrain: { ...DEFAULT_SCENE.terrain, shape: { ...DEFAULT_SHAPE, ...patch } } });
+      expect(encodeScene(s)).not.toBe(encodeScene(DEFAULT_SCENE));
+      expect(decodeScene(encodeScene(s))).toEqual(s);
+    }
+  });
+
+  it('P1: a shaped scene round-trips in a short link', () => {
+    const shape = { roughness: 1.35, erosion: 0.6, terraces: 7, terraceStrength: 0.8 };
+    const s = normalizeScene({ ...DEFAULT_SCENE, terrain: { ...DEFAULT_SCENE.terrain, shape } });
+    expect(s.terrain.shape).toEqual(shape);
+    const encoded = encodeScene(s);
+    console.info(`[scene] default scene with a set shape: ${encoded.length} chars`);
+    expect(decodeScene(encoded)).toEqual(s);
+    expect(encoded.length).toBeLessThanOrEqual(128);
   });
 
   it("P5: a scene's objects survive the link round trip, in order", () => {

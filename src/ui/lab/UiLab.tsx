@@ -2,7 +2,8 @@
  * Dev-only gallery (ui-lab.html): the full studio shell with mock props and a CSS-painted
  * stand-in for the viewport, in each important state. Pick a state with the switcher or
  * the hash (#idle, #rendering, #result, #toast, #link, #narrow, #objects for the Objects page
- * with nothing selected, #selected for it with an object selected, #full for twelve objects);
+ * with nothing selected, #selected for it with an object selected, #full for twelve objects,
+ * #samples for the sample gallery's strip with the second mock sample open);
  * add "&clean" to hide the switcher for screenshots. It never imports the renderer, terrain or
  * store modules.
  */
@@ -12,7 +13,7 @@ import type { StudioActions, StudioModel } from '../types';
 import { mockModel, mockObjects } from './mockData';
 import './lab.css';
 
-const STATES = ['idle', 'rendering', 'result', 'toast', 'link', 'narrow', 'objects', 'selected', 'full'] as const;
+const STATES = ['idle', 'rendering', 'result', 'toast', 'link', 'narrow', 'objects', 'selected', 'full', 'samples'] as const;
 type LabState = (typeof STATES)[number];
 
 function readHash(): { state: LabState; clean: boolean } {
@@ -58,6 +59,8 @@ function modelFor(state: LabState, base: StudioModel): StudioModel {
       const objects = Array.from({ length: 12 }, (_, i) => ({ ...one[i % one.length], u: 0.3 + (i % 4) * 0.12 }));
       return { ...base, leftPage: 'objects', objects: { ...base.objects, objects, selected: 4 } };
     }
+    case 'samples':
+      return { ...base, gallery: { ...base.gallery, open: true, openedId: base.gallery.samples[1]?.id ?? null } };
     default:
       return base;
   }
@@ -93,6 +96,7 @@ export function UiLab() {
       onSun: (sun) => patch((m) => ({ ...m, sky: { ...m.sky, sun } })),
       onSkyPreset: (id) => patch((m) => ({ ...m, sky: { ...m.sky, preset: id } })),
       onHaze: (haze) => patch((m) => ({ ...m, sky: { ...m.sky, haze } })),
+      onShape: (p) => patch((m) => ({ ...m, terrain: { ...m.terrain, shape: { ...m.terrain.shape, ...p } } })),
       onAtmosphere: (p) =>
         patch((m) => {
           const a = m.sky.atmosphere;
@@ -148,6 +152,10 @@ export function UiLab() {
       onObjectSize: (size) => editSelected({ size }),
       onObjectLift: (lift) => editSelected({ lift }),
       onObjectTurn: (yaw) => editSelected({ yaw }),
+      // The gallery's actions do nothing here: #samples shows the strip.
+      onOpenSample: () => {},
+      onToggleGallery: () => {},
+      onDismissGallery: () => {},
     };
   }, []);
 

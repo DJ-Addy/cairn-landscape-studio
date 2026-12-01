@@ -91,6 +91,16 @@ const GLYPHS = {
       <path d="M11.4 8.6a3.3 3.3 0 0 0-4.7-.1l-2.6 2.6a3.3 3.3 0 0 0 4.7 4.7l1.1-1.1" />
     </>
   ),
+  // The sample gallery: framed landscape cards stacked like prints, the front one a peak and a sun.
+  samples: (
+    <>
+      <path d="M2.4 11.6V4.6c0-.9.7-1.6 1.6-1.6h8.4" />
+      <path d="M4.6 13.8V6.8c0-.9.7-1.6 1.6-1.6h8.4" />
+      <rect x="6.8" y="7.4" width="11" height="9.4" rx="1.4" />
+      <path d="M8.6 15l2.8-3.6 1.9 2.1 1.2-1.2 2.1 2.7" />
+      <circle cx="15" cy="9.9" r="0.9" fill="currentColor" stroke="none" />
+    </>
+  ),
   download: (
     <>
       <path d="M10 2.8v9.4M6.4 8.8 10 12.4l3.6-3.6" />

@@ -4,6 +4,7 @@
  */
 import type { MaterialId, ObjectKind, ObjectMaterialId, SceneObject, SkyPresetId, TerrainPresetId } from '../../scene/types';
 import type {
+  GalleryModel,
   MaterialOption,
   ObjectKindOption,
   ObjectMaterialOption,
@@ -137,9 +138,49 @@ export function mockObjects(selected: number | null = null): ObjectsModel {
   return { objects: MOCK_OBJECTS, selected, kinds: MOCK_OBJECT_KINDS, materials: MOCK_OBJECT_MATERIALS, max: 12 };
 }
 
+/** A painted 16:9 stand-in for a rendered thumbnail: sky, sun, a ridge and its water (an SVG data URL, like a JPEG one). */
+function paintedThumb(zenith: string, horizon: string, land: string, sun: string): string {
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 90'><defs><linearGradient id='s' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='${zenith}'/><stop offset='1' stop-color='${horizon}'/></linearGradient></defs><rect width='160' height='90' fill='url(#s)'/><circle cx='118' cy='34' r='7' fill='${sun}'/><path d='M0 62 L30 40 L52 52 L80 26 L104 50 L130 44 L160 60 L160 90 L0 90Z' fill='${land}'/><rect y='64' width='160' height='26' fill='${zenith}' opacity='0.55'/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/**
+ * Six mock samples for the gallery strip: mock names and sky-swatch placeholders, two of them
+ * with a painted SVG stand-in for a rendered thumbnail. Never the real sample table.
+ */
+export function mockGallery(open = false, openedId: string | null = null): GalleryModel {
+  const sky = (id: SkyPresetId) => MOCK_SKIES.find((s) => s.id === id)!.swatch;
+  const rows: [string, string, SkyPresetId, string?][] = [
+    ['mockStorm', 'Grey Ridge', 'storm'],
+    ['mockDusk', 'Red Butte', 'dusk', paintedThumb('#b06a7a', '#f0b27a', '#8a4a2e', '#ffd9a0')],
+    ['mockClear', 'Blue Cove', 'clear'],
+    ['mockSnow', 'White Shelf', 'clear', paintedThumb('#4f86d4', '#c9dbef', '#6d7f8c', '#fff6dc')],
+    ['mockSand', 'Sand Bar', 'dusk'],
+    ['mockMoon', 'Night Stack', 'bloodMoon'],
+  ];
+  return {
+    samples: rows.map(([id, name, skyId, thumb]) => ({
+      id,
+      name,
+      description: `A mock sample under the ${skyId} sky, for the lab.`,
+      hint: `${name}: a mock sample. One click opens it; Undo returns to your scene.`,
+      placeholder: sky(skyId),
+      thumbnail: thumb,
+    })),
+    open,
+    openedId,
+  };
+}
+
 export function mockModel(): StudioModel {
   return {
-    terrain: { seed: 0x3a9f21c0, preset: 'peaks', presets: mockTerrainPresets(true), strokeCount: 3 },
+    terrain: {
+      seed: 0x3a9f21c0,
+      preset: 'peaks',
+      presets: mockTerrainPresets(true),
+      strokeCount: 3,
+      shape: { roughness: 1.2, erosion: 0.35, terraces: 4, terraceStrength: 0.8 },
+    },
     sculpt: { tool: 'raise', radius: 18, strength: 0.4 },
     sky: {
       preset: 'dusk',
@@ -159,5 +200,6 @@ export function mockModel(): StudioModel {
     previewMs: 7.4,
     leftPage: 'land',
     objects: mockObjects(),
+    gallery: mockGallery(),
   };
 }

@@ -12,7 +12,7 @@ import {
 import { frameFit, type FrameFit } from '../scene/math';
 import type { DirtyRect, Scene } from '../scene/types';
 import { FinalJob, type JobHost, type RenderJob, type RenderProgress } from './finalJob';
-import { checkProgram, checkShader, createProgram, createShader, createTarget, deleteTarget, Program, toHalf, type Target } from './gl';
+import { checkProgram, checkShader, createProgram, createShader, createTarget, deleteTarget, flipRows, Program, toHalf, type Target } from './gl';
 import { NOISE_SIZE, noiseTexels } from './noise';
 import {
   blocksFragmentSource,
@@ -50,6 +50,22 @@ export interface FinalRenderOptions {
 }
 
 export type RendererMode = 'preview' | 'rendering' | 'result';
+
+/** A gallery still's pixels (sample-gallery spec): renderStill, or readStill once the GPU is done. */
+export type StillResult =
+  /** Top-down, display-ready sRGB RGBA rows. */
+  | { status: 'ok'; width: number; height: number; pixels: Uint8ClampedArray }
+  /**
+   * Try again later: a render job exists, the mode is not 'preview', the context is lost, or the
+   * objects program this scene needs has not finished compiling in the background yet.
+   */
+  | { status: 'busy' }
+  /** Disposed, or the upload, draw or readback threw. */
+  | { status: 'failed' };
+
+/** Stills are clamped to this size range on each side. */
+const STILL_MIN = 16;
+const STILL_MAX = 1024;
 
 /** Default fraction of device pixels the preview renders at. */
 export const DEFAULT_PREVIEW_SCALE = 0.75;
@@ -122,6 +138,10 @@ interface Gpu {
   parallel: ParallelCompileExt | null;
   timer: TimerQueryExt | null;
   previewTarget: Target | null;
+  /** The gallery stills' own heightmap texture, RGBA8 target and readback buffer, created on first use. */
+  stillHeightTex: WebGLTexture | null;
+  stillTarget: Target | null;
+  stillBuffer: WebGLBuffer | null;
 }
 
 export class CairnRenderer {
@@ -162,6 +182,8 @@ export class CairnRenderer {
   private timerQuery: WebGLQuery | null = null;
   private framesDrawn = 0;
   private disposed = false;
+  /** The gallery still whose readback is in flight (startStill, readStill). */
+  private stillRead: { gpu: Gpu; fence: WebGLSync; width: number; height: number } | null = null;
 
   get mode(): RendererMode {
     return this._mode;
@@ -387,6 +409,168 @@ export class CairnRenderer {
     const pending = gpu.previewObjectsPending;
     if (!pending) return false;
     return !gpu.parallel || !!this.gl.getProgramParameter(pending.program, gpu.parallel.COMPLETION_STATUS_KHR);
+  }
+
+  // ------------------------------------------------------------------ stills
+
+  /**
+   * Draws one still of `scene` over `heights` into an offscreen width x height RGBA8 target with
+   * the preview-quality scene program renderPreview would use for that scene (the same shader
+   * source as every frame; one centred sample; fovScale 1, so it frames exactly what a final
+   * render of that scene frames; no brush ring), and queues an asynchronous readback of it
+   * (a pixel-pack buffer and a fence), so the main thread never waits for the GPU; collect the
+   * pixels with readStill in a later task (sample-gallery spec, the gallery's thumbnails).
+   *
+   * It uses its own height texture, target and buffer (created on first use, kept in Gpu,
+   * deleted with it), never draws to the canvas, and leaves the live heightmap texture, scene
+   * and uniforms alone: it only marks the program's uniforms stale, so the next preview frame
+   * uploads the live ones again. A scene with objects waits ('busy') for the objects preview
+   * program that the background queue (warmPrograms) compiles, and never starts that compile
+   * itself, so the order that protects a render pressed soon after load is unchanged. Without
+   * the parallel compile extension it draws such a scene without its objects unless that
+   * program is linked. Width and height are clamped to [16, 1024]. A still started while
+   * another is in flight replaces it.
+   */
+  startStill(scene: Scene, heights: Float32Array, width: number, height: number): 'started' | 'busy' | 'failed' {
+    if (this.disposed) return 'failed';
+    const gpu = this.gpu;
+    const gl = this.gl;
+    if (!gpu || gl.isContextLost() || this.job || this._mode !== 'preview') return 'busy';
+    const p = scene.objects.length > 0 ? this.stillObjectsProgram(gpu) : gpu.preview;
+    if (!p) return 'busy';
+    const size = (v: number) => Math.min(Math.max(Math.round(Number.isFinite(v) ? v : STILL_MIN), STILL_MIN), STILL_MAX);
+    const w = size(width);
+    const h = size(height);
+    this.dropStill();
+    try {
+      this.drawStill(gpu, p, scene, heights, w, h);
+      const buffer = gpu.stillBuffer ?? (gpu.stillBuffer = gl.createBuffer());
+      if (!buffer) throw new Error('Could not create the still readback buffer');
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ);
+      gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!fence) throw new Error('Could not create the still fence');
+      gl.flush();
+      this.stillRead = { gpu, fence, width: w, height: h };
+      return 'started';
+    } catch (err) {
+      console.warn('[cairn] still failed', err);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      return 'failed';
+    }
+  }
+
+  /**
+   * The pixels of the still startStill queued: 'pending' until the GPU has finished it (ask
+   * again in a later task), 'busy' when there is none to read or the context was lost meanwhile
+   * (start it again), 'failed' when the readback threw.
+   */
+  readStill(): StillResult | { status: 'pending' } {
+    const r = this.stillRead;
+    const gl = this.gl;
+    if (!r || r.gpu !== this.gpu || this.disposed || gl.isContextLost()) {
+      this.stillRead = null;
+      return { status: 'busy' };
+    }
+    const state = gl.clientWaitSync(r.fence, 0, 0);
+    if (state === gl.TIMEOUT_EXPIRED) return { status: 'pending' };
+    this.dropStill();
+    if (state === gl.WAIT_FAILED) return { status: 'failed' };
+    return this.collectStill(r);
+  }
+
+  /**
+   * startStill and its readback in one call, waiting for the GPU (render-test.html#still=, which
+   * also times the two steps the app takes separately).
+   */
+  renderStill(scene: Scene, heights: Float32Array, width: number, height: number): StillResult {
+    const started = this.startStill(scene, heights, width, height);
+    if (started !== 'started') return { status: started };
+    const r = this.stillRead!;
+    // Reading the buffer now makes the GPU finish the still first.
+    this.dropStill();
+    return this.collectStill(r);
+  }
+
+  private collectStill(r: { gpu: Gpu; width: number; height: number }): StillResult {
+    const gl = this.gl;
+    try {
+      const raw = new Uint8Array(r.width * r.height * 4);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, r.gpu.stillBuffer);
+      gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, raw);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      if (gl.isContextLost()) return { status: 'busy' };
+      return { status: 'ok', width: r.width, height: r.height, pixels: flipRows(raw, r.width, r.height) };
+    } catch (err) {
+      console.warn('[cairn] still readback failed', err);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      return { status: 'failed' };
+    }
+  }
+
+  /** Forgets a still in flight (its fence); the buffer stays for the next one. */
+  private dropStill(): void {
+    const r = this.stillRead;
+    this.stillRead = null;
+    if (r && r.gpu === this.gpu && !this.gl.isContextLost()) this.gl.deleteSync(r.fence);
+  }
+
+  private drawStill(gpu: Gpu, p: Program, scene: Scene, heights: Float32Array, w: number, h: number): void {
+    const gl = this.gl;
+    const tex = gpu.stillHeightTex ?? (gpu.stillHeightTex = this.createHeightTexture(gpu.heightFormat));
+    this.uploadHeights(tex, gpu.heightFormat, heights, { x0: 0, y0: 0, x1: HEIGHTMAP_SIZE, y1: HEIGHTMAP_SIZE });
+    let target = gpu.stillTarget;
+    if (!target || target.width !== w || target.height !== h) {
+      deleteTarget(gl, target);
+      gpu.stillTarget = null;
+      target = gpu.stillTarget = createTarget(gl, w, h, gl.RGBA8, gl.NEAREST);
+    }
+    let u = buildSceneUniforms(scene);
+    if (u.objCount > 0) u = { ...u, obj: seatObjects(u.obj, u.objCount, heights) };
+    p.use();
+    applySceneUniforms(p, u);
+    // The live uniforms go back on with the next preview frame.
+    this.programVersions.delete(p);
+    applyBrushUniforms(p, null);
+    gl.uniform1f(p.loc('uTanHalfFov'), u.tanHalfFov);
+    gl.uniform1f(p.loc('uMaxHeight'), heightBound(heights));
+    gl.uniform2f(p.loc('uImageSize'), w, h);
+    gl.uniform1f(p.loc('uPixelScale'), 1);
+    gl.uniform2f(p.loc('uJitter'), 0.5, 0.5);
+    gl.uniform1f(p.loc('uSeed'), 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.noiseTex);
+    gl.bindVertexArray(gpu.vao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    gl.viewport(0, 0, w, h);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.disable(gl.BLEND);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    // The live heightmap goes back on unit 0 (renderPreview binds it anyway).
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.heightTex);
+  }
+
+  /**
+   * The objects preview program for a still, or null while it is not ready. Never starts a
+   * compile out of turn: it moves the background queue along (warmPrograms owns the order, and
+   * an app at rest draws no preview frames to move it), then finishes the link of one that has
+   * completed.
+   */
+  private stillObjectsProgram(gpu: Gpu): Program | null {
+    if (gpu.previewObjects) return gpu.previewObjects;
+    if (gpu.failed.has('previewObjects')) return gpu.preview;
+    this.warmPrograms(gpu);
+    const pending = gpu.previewObjectsPending;
+    if (!gpu.parallel) return pending ? this.sceneProgram(gpu, PREVIEW_QUALITY, true) : gpu.preview;
+    if (!pending || !this.gl.getProgramParameter(pending.program, gpu.parallel.COMPLETION_STATUS_KHR)) return null;
+    return this.sceneProgram(gpu, PREVIEW_QUALITY, true);
   }
 
   // ------------------------------------------------------------------ final render
@@ -747,6 +931,9 @@ export class CairnRenderer {
       parallel,
       timer,
       previewTarget: null,
+      stillHeightTex: null,
+      stillTarget: null,
+      stillBuffer: null,
     };
   }
 
@@ -768,6 +955,10 @@ export class CairnRenderer {
     gl.deleteTexture(gpu.noiseTex);
     gl.deleteVertexArray(gpu.vao);
     deleteTarget(gl, gpu.previewTarget);
+    this.dropStill();
+    if (gpu.stillHeightTex) gl.deleteTexture(gpu.stillHeightTex);
+    deleteTarget(gl, gpu.stillTarget);
+    if (gpu.stillBuffer) gl.deleteBuffer(gpu.stillBuffer);
     if (this.timerQuery) gl.deleteQuery(this.timerQuery);
     this.timerQuery = null;
   }

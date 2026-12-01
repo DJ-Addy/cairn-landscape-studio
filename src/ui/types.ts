@@ -12,6 +12,7 @@ import type {
   SkyPresetId,
   SunState,
   TerrainPresetId,
+  TerrainShapeState,
 } from '../scene/types';
 
 export type Tool = 'orbit' | 'raise' | 'lower' | 'smooth';
@@ -46,12 +47,22 @@ export interface TerrainModel {
   preset: TerrainPresetId;
   presets: readonly TerrainPresetOption[];
   strokeCount: number;
+  /** Roughness, erosion and terraces (the Sculpt slab's Shape page, terrain-shaping spec). */
+  shape: TerrainShapeState;
 }
+
+/** A change to some Shape values; each Shape slider sends its own field. */
+export type ShapePatch = Partial<TerrainShapeState>;
 
 export interface SculptModel {
   tool: Tool;
   radius: number;
   strength: number;
+  /**
+   * Counts the tool keys (1 to 4) pressed: each one shows the Sculpt slab's Brush page, even
+   * when it picks the tool already lit (terrain-shaping R4.4).
+   */
+  toolKey?: number;
 }
 
 export interface SkyModel {
@@ -141,6 +152,34 @@ export interface ObjectsModel {
   max: number;
 }
 
+/** One tile of the sample gallery's strip (sample-gallery spec). */
+export interface GallerySample {
+  /** A SampleId (src/scene/samples.ts), as a plain string so src/ui does not import sample data. */
+  id: string;
+  name: string;
+  /** One line; the tile's accessible description. */
+  description: string;
+  /** Hint-strip text while the pointer or focus is on the tile. */
+  hint: string;
+  /** CSS background shown until the thumbnail is ready: the sample's sky swatch. */
+  placeholder: string;
+  /** JPEG data URL of the sample's still, once rendered. */
+  thumbnail?: string;
+  /**
+   * The thumbnail is a still of the sample without its objects, shown until the objects program
+   * has compiled (a first visit on a cold shader cache); the full still then replaces it.
+   */
+  thumbnailPartial?: boolean;
+}
+
+export interface GalleryModel {
+  samples: readonly GallerySample[];
+  /** The strip is shown (desktop studio and stacked editor; the phone viewer never shows it). */
+  open: boolean;
+  /** Id of the sample the open scene equals apart from the camera, or null. */
+  openedId: string | null;
+}
+
 export interface HistoryModel {
   canUndo: boolean;
   canRedo: boolean;
@@ -187,6 +226,8 @@ export interface StudioModel {
    * compiling (the first visit, a few seconds). The viewport says so instead of looking broken.
    */
   objectsPreparing?: boolean;
+  /** The sample gallery's strip and the Samples button. */
+  gallery: GalleryModel;
 }
 
 export interface StudioActions {
@@ -198,8 +239,10 @@ export interface StudioActions {
   onSun(sun: SunState): void;
   /** The sun drag ended; lets the app close its coalesced history entry. */
   onSunCommit?(): void;
-  /** A slider gesture on a scene value (haze, clouds, fog, water level) ended; closes its undo step. */
+  /** A slider gesture on a scene value (haze, clouds, fog, water level, shape) ended; closes its undo step. */
   onSliderCommit?(): void;
+  /** A Shape slider moved: roughness, erosion, terraces or Flatten. A whole drag is one undo step (onSliderCommit ends it). */
+  onShape(patch: ShapePatch): void;
   onSkyPreset(id: SkyPresetId): void;
   onHaze(haze: number): void;
   /** An Air slider moved: clouds or fog. A whole drag is one undo step (onSliderCommit ends it). */
@@ -232,4 +275,10 @@ export interface StudioActions {
   onObjectSize(size: number): void;
   onObjectLift(lift: number): void;
   onObjectTurn(yaw: number): void;
+  /** Open a sample: the whole scene, one undo step. */
+  onOpenSample(id: string): void;
+  /** The Samples button: shows the strip, or hides it without a toast. */
+  onToggleGallery(): void;
+  /** The strip's close control: hides it with the "Samples stay in the top bar." toast. */
+  onDismissGallery(): void;
 }

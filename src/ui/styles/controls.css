@@ -714,6 +714,28 @@
   margin-top: 0;
 }
 
+/* Two short sliders side by side (the Shape page's Terraces and Flatten): bare labels and
+   compact readouts, so a label and its readout share a half-width column without overlapping. */
+.slider-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.slider-pair > .slider .slider__value {
+  min-width: 0;
+}
+
+.slider-pair > .slider .engraved--label {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* A slider that waits for another (Flatten without Terraces) dims and ignores the pointer. */
+.slider:has(> .slider__input:disabled) {
+  opacity: 0.45;
+}
+
 /* ---------- Preset tiles ---------- */
 
 .tiles {

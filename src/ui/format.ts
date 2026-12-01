@@ -25,6 +25,17 @@ export function formatPercent(fraction: number): string {
   return `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
 }
 
+/** A gain read as a multiplier on two decimals: "×1.00" (Roughness). */
+export function formatMultiplier(x: number): string {
+  return `×${(Number.isFinite(x) ? x : 0).toFixed(2)}`;
+}
+
+/** A whole count with 0 read as "Off" (Terraces). */
+export function formatCount(n: number): string {
+  const k = Math.round(Number.isFinite(n) ? n : 0);
+  return k <= 0 ? 'Off' : String(k);
+}
+
 export function formatDegrees(deg: number): string {
   return `${Math.round(deg)}°`;
 }

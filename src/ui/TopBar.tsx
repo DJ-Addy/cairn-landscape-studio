@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, type Ref } from 'react';
 import { GelButton, Readout } from './controls';
 import type { HistoryModel } from './types';
 import { Wordmark } from './Wordmark';
@@ -9,9 +9,13 @@ interface Props {
   onUndo: () => void;
   onRedo: () => void;
   onCopyLink: () => void;
+  /** The samples strip is shown (the Samples button is latched). */
+  samplesOpen: boolean;
+  samplesRef?: Ref<HTMLButtonElement>;
+  onToggleSamples: () => void;
 }
 
-export const TopBar = memo(function TopBar({ title, history, onUndo, onRedo, onCopyLink }: Props) {
+export const TopBar = memo(function TopBar({ title, history, onUndo, onRedo, onCopyLink, samplesOpen, samplesRef, onToggleSamples }: Props) {
   return (
     <header className="topbar">
       <Wordmark />
@@ -20,6 +24,17 @@ export const TopBar = memo(function TopBar({ title, history, onUndo, onRedo, onC
         <Readout className="readout--title">{title}</Readout>
       </div>
       <div className="topbar__actions">
+        <GelButton
+          icon="samples"
+          label="Samples"
+          testId="samples-button"
+          ref={samplesRef}
+          aria-expanded={samplesOpen}
+          aria-controls={samplesOpen ? 'samples-strip' : undefined}
+          hint="Samples: six ready-made scenes to start from. One click opens one; Undo returns to your scene."
+          onClick={onToggleSamples}
+        />
+        <span className="topbar__divider" aria-hidden="true" />
         <GelButton
           shape="round"
           size="sm"

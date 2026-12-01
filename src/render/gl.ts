@@ -197,3 +197,11 @@ export function toHalf(x: number): number {
   }
   return sign | (exp << 10) | (mant >>> 13);
 }
+
+/** readPixels rows run bottom-up; image rows run top-down. Returns a new top-down copy. */
+export function flipRows(pixels: Uint8Array, width: number, height: number): Uint8ClampedArray {
+  const row = width * 4;
+  const out = new Uint8ClampedArray(row * height);
+  for (let y = 0; y < height; y++) out.set(pixels.subarray((height - 1 - y) * row, (height - y) * row), y * row);
+  return out;
+}

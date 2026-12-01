@@ -34,10 +34,10 @@ import type { BrushMode, ObjectKind, Scene, SceneObject } from '../scene/types';
 import { pickTerrain, type TerrainHit } from '../terrain';
 import { downloadBlob, renderFileName } from '../export/download';
 import type { RenderStatus, Tool } from '../ui/types';
-import { withObjectAdded, withObjectChanged } from './objectEdits';
+import { editedInPlace, withObjectAdded, withObjectChanged } from './objectEdits';
 import { budgetFits, quantizeBrush, StrokeRecorder, strokeBudget } from './strokeRecorder';
 import { showToast } from './toasts';
-import { TerrainSync } from './terrainSync';
+import { onlyShapeChanged, TerrainSync } from './terrainSync';
 import { keepEyeAboveWater } from './waterGuard';
 
 /** Degrees of orbit per CSS pixel of drag in the viewport. */
@@ -121,7 +121,15 @@ export class Engine {
 
   private raf = 0;
   private dirty = true;
+  /**
+   * A shape-only terrain change waits for the next animation frame (terrain-shaping R5.2), so a
+   * Shape drag that sends several values in one frame rebuilds once. Anything that reads the
+   * live heightmap flushes it first (flushTerrain).
+   */
+  private terrainPending = false;
   private framesDrawn = 0;
+  /** Gallery stills drawn since boot (a test hook). */
+  private stillCount = 0;
   private previewScale = 0.75;
   private lastDrawAt = 0;
   /** True once the latest view has been drawn at full resolution. */
@@ -299,6 +307,7 @@ export class Engine {
     const s = this.scene;
     if (!this.objectMode || s.objects.length >= OBJECT_COUNT_MAX) return;
     const basis = cameraBasis(s.camera);
+    this.flushTerrain();
     const hit = pickTerrain(this.sync.heights, basis.position, basis.forward);
     const at = dropSpot(s.objects, hit ? { u: hit.u, v: hit.v } : { u: 0.5, v: 0.5 });
     let lift = DEFAULT_OBJECT.lift;
@@ -312,6 +321,7 @@ export class Engine {
 
   /** Test hook: each object's bounding-sphere centre in world space, seated on the live heightmap. */
   objectCentres(): Vec3[] {
+    this.flushTerrain();
     return this.scene.objects.map((o) => objectBound(o, objectOrigin(this.sync.heights, o)).centre);
   }
 
@@ -353,6 +363,7 @@ export class Engine {
 
   /** Test hook: a position-weighted sum of the live heightmap, so any edit changes it. */
   heightChecksum(): number {
+    this.flushTerrain();
     const h = this.sync.heights;
     let sum = 0;
     for (let i = 0; i < h.length; i++) sum += h[i] * ((i % 251) + 1);
@@ -362,6 +373,53 @@ export class Engine {
   /** Test hook: preview frames drawn since boot. */
   previewFrames(): number {
     return this.framesDrawn;
+  }
+
+  /**
+   * True when nothing is moving (sample-gallery spec, the thumbnails' quiet view): no final render
+   * job, status idle, the renderer in 'preview', no pointer held on the viewport, no sculpt stroke
+   * or object drag, no orbit or zoom input pending, nothing waiting to be drawn, the resting frame
+   * already sharpened, and no preview frame drawn in the last SETTLE_MS.
+   */
+  isQuiet(): boolean {
+    return (
+      !this.job &&
+      this.status.phase === 'idle' &&
+      this.renderer.mode === 'preview' &&
+      this.pointers.size === 0 &&
+      !this.stroke &&
+      !this.objectDrag &&
+      !this.orbitDrag &&
+      this.pinchSpread === 0 &&
+      this.pendingYaw === 0 &&
+      this.pendingPitch === 0 &&
+      this.pendingZoom === 1 &&
+      !this.dirty &&
+      this.settled &&
+      performance.now() - this.lastDrawAt >= SETTLE_MS
+    );
+  }
+
+  /**
+   * Starts a gallery still of another scene over its own heightmap (CairnRenderer.startStill)
+   * while the view is quiet; 'busy' otherwise. Leaves the live view alone and does not mark it
+   * dirty; collect the pixels with readStill in a later task.
+   */
+  startStill(scene: Scene, heights: Float32Array, width: number, height: number): 'started' | 'busy' | 'failed' {
+    if (!this.isQuiet()) return 'busy';
+    return this.renderer.startStill(scene, heights, width, height);
+  }
+
+  /** The started still's pixels once the GPU has drawn them ('pending' until then). */
+  readStill(): ReturnType<CairnRenderer['readStill']> {
+    const r = this.renderer.readStill();
+    if (r.status === 'ok') this.stillCount++;
+    return r;
+  }
+
+  /** Test hook: gallery stills rendered since boot. */
+  stillsDrawn(): number {
+    return this.stillCount;
   }
 
   /** Orbit by a delta in degrees; applied on the next frame (coalesced with other input). */
@@ -411,6 +469,8 @@ export class Engine {
     // Orbit or zoom input from this same frame (a wheel tick, an arrow key, trackpad momentum)
     // lands now, so the render freezes the latest view instead of being cancelled by it.
     this.applyPendingCamera();
+    // A Shape change from this same frame lands too, so the render shows the latest terrain.
+    this.flushTerrain();
     if (this.result) this.clearResult();
     this.endStroke();
     this.releasePointers();
@@ -527,12 +587,11 @@ export class Engine {
     if (next === this.scene) return;
     const prev = this.scene;
     this.scene = next;
-    if (next.terrain !== prev.terrain && this.sync.sync(next.terrain)) {
-      // A rebuild mid-stroke (say, undo pressed while dragging) keeps the dabs drawn so far.
-      this.stroke?.replayOnto(this.sync.heights);
-      this.stroke?.takeDirty();
-      this.renderer.setHeightmap(this.sync.heights);
-      this.hoverDirty = true;
+    if (next.terrain !== prev.terrain) {
+      // A Shape slider step waits for the frame; any other terrain change (and with it any
+      // pending shape, since the sync goes to the latest scene) is applied at once.
+      if (onlyShapeChanged(prev.terrain, next.terrain)) this.terrainPending = true;
+      else this.syncTerrain();
     }
     // A new view (wheel zoom, arrow keys, reset) moves the terrain under a resting pointer.
     if (next.camera !== prev.camera) this.hoverDirty = true;
@@ -551,6 +610,24 @@ export class Engine {
     if (this.status.phase !== 'idle') this.backToEdit();
   };
 
+  /** Brings the live heightmap up to the scene's terrain, rebuilding it when that is needed. */
+  private syncTerrain(): void {
+    this.terrainPending = false;
+    if (this.sync.sync(this.scene.terrain)) {
+      // A rebuild mid-stroke (say, undo pressed while dragging) keeps the dabs drawn so far.
+      this.stroke?.replayOnto(this.sync.heights);
+      this.stroke?.takeDirty();
+      this.renderer.setHeightmap(this.sync.heights);
+      this.hoverDirty = true;
+      this.dirty = true;
+    }
+  }
+
+  /** Applies a deferred Shape change now, before something reads the live heightmap. */
+  private flushTerrain(): void {
+    if (this.terrainPending) this.syncTerrain();
+  }
+
   private readonly frame = (): void => {
     this.raf = requestAnimationFrame(this.frame);
     if (this.framesDrawn > 0 && !this.firstFrameReported) {
@@ -558,6 +635,8 @@ export class Engine {
       this.hooks.onFirstFrame?.();
     }
     this.applyPendingCamera();
+    // At most one Shape rebuild per frame, drawn in this same frame.
+    this.flushTerrain();
     if (this.stroke) {
       const rect = this.stroke.takeDirty();
       if (rect) {
@@ -590,8 +669,10 @@ export class Engine {
   /**
    * Keeps the selection on its object when the objects change (objects spec R8.7): an object
    * found again unchanged elsewhere (undo or redo of a delete) keeps it; one edited in place
-   * (a drag, a slider, the undo of either) keeps its index; anything else, an index past the end
-   * included, clears it.
+   * (a drag, a slider, the undo of either: the same number of objects, the same kind at the
+   * index and every other object unchanged) keeps its index; anything else clears it, an index
+   * past the end and a whole new set of objects (a sample opened, a pasted link, the undo of
+   * either) included, so Delete and the Objects controls never act on an object nobody picked.
    */
   private followSelection(prev: readonly SceneObject[], next: readonly SceneObject[]): void {
     const i = this.selection;
@@ -600,7 +681,7 @@ export class Engine {
     if (!was) return this.setSelection(null);
     const found = next.flatMap((o, j) => (sameObject(o, was) ? [j] : []));
     if (found.length === 1) this.setSelection(found[0]);
-    else if (i < next.length && next[i].kind === was.kind) this.setSelection(i);
+    else if (editedInPlace(prev, next, i)) this.setSelection(i);
     else this.setSelection(null);
   }
 
@@ -737,6 +818,8 @@ export class Engine {
 
   private readonly onPointerDown = (e: PointerEvent): void => {
     if (!this.interactive()) return;
+    // Picking and sculpting read the live heightmap: a Shape change still waiting lands first.
+    this.flushTerrain();
     e.preventDefault();
     this.canvas.focus({ preventScroll: true });
     try {

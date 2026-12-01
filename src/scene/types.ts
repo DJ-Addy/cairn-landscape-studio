@@ -61,11 +61,32 @@ export interface BrushStroke {
   points: number[];
 }
 
+/**
+ * Shape controls for the generated terrain (terrain-shaping spec). DEFAULT_SHAPE leaves the
+ * terrain exactly as the preset makes it. Key order is the link's byte order: never reorder.
+ */
+export interface TerrainShapeState {
+  /** Fine-detail gain: 0 smooth, 1 as generated, 2 twice as rough. 0.01 grid. */
+  roughness: number;
+  /** Erosion amount: 0 none, 1 strongest. 0.01 grid. */
+  erosion: number;
+  /** Number of terrace steps, integer, 0 = off. */
+  terraces: number;
+  /** How flat the terraces are ("Flatten" in the interface): 0 no terracing, 1 fully flat treads. 0.01 grid. */
+  terraceStrength: number;
+}
+
 export interface TerrainState {
-  /** Unsigned 32-bit integer seed. Same seed + preset => same base heightmap. */
+  /** Unsigned 32-bit integer seed. Same seed + preset + shape => same base heightmap. */
   seed: number;
   preset: TerrainPresetId;
   strokes: BrushStroke[];
+  /**
+   * Always present in memory (normalizeScene fills it from DEFAULT_SHAPE for older links); a
+   * share link leaves it out while it equals the default (see encodeScene). Last, so the keys
+   * before it keep their link order.
+   */
+  shape: TerrainShapeState;
 }
 
 /**

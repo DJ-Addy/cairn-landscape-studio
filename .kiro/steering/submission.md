@@ -32,7 +32,7 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
    https://dj-addy.github.io/cairn-landscape-studio/. Keep committing with honest dates (no
    backdating); `KIRO_LOG.md` explains the history.
 1. `npm ci && npm test && npm run build` pass from a clean clone, and `npm run e2e` passes on a
-   machine with Chrome or Edge (61 checks on Nov 28, 77 with the atmosphere on Nov 29).
+   machine with Chrome or Edge (61 checks on Nov 28; 163 on Nov 29 with the atmosphere, objects, terrain shaping and the sample gallery).
 2. The deploy workflow is green and the Pages URL works in a private window, on desktop Chrome
    and on a phone (open a shared link; it must show the scene).
 3. The 60-second judge path works on the public URL: open, change preset, change sky, Render,
@@ -45,7 +45,9 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
    current (`node scripts/readme-features.mjs` reports no change).
 6. `.kiro/specs/*/tasks.md`: tasks are ticked only where the work is confirmed working. On
    Nov 28 every task is ticked except the ones that need the deployed site or a real phone
-   (export 6.1 and 6.2, app-shell 7.2); tick those after the deploy-day checks above.
+   (export 6.1 and 6.2, app-shell 7.2); tick those after the deploy-day checks above. Nov 29
+   adds two unticked: sample-gallery 6.2 (the Pages site, a second private window and a real
+   phone, after the push) and terrain-shaping 11.1 (giving a gallery sample a shape; not done).
 7. `KIRO_LOG.md` has an entry for every build day, written from what actually happened.
 8. The video says what inspired Cairn without showing the original's interface or logo.
 9. The name decision in `product.md` ("Open decision: the name") is made and recorded.

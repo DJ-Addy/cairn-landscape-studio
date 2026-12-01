@@ -2,29 +2,59 @@
  * Heightmap assembly and sampling: the base terrain plus every committed brush stroke.
  */
 import { HEIGHTMAP_SIZE } from '../scene/constants';
-import type { TerrainPresetId, TerrainState } from '../scene/types';
+import type { TerrainPresetId, TerrainShapeState, TerrainState } from '../scene/types';
 import { applyStroke } from './brush';
-import { generateBase } from './generate';
+import { finishBase, generateUnshaped, type UnshapedBase } from './generate';
+import { shapeKey, shapesEqual } from './shape';
 
 /**
- * Memo of the last generated base. Undo, redo and link loads rebuild with the same seed and
- * preset; this turns those rebuilds from a full generation into a copy plus stroke replay.
- * generateBase is pure, so caching it cannot change any result.
+ * Two memos (terrain-shaping spec): the last unshaped base, by seed and preset, and the last
+ * finished base, by seed, preset and shape. Undo, redo and link loads with the same terrain cost
+ * a copy plus stroke replay; a Shape drag reuses the unshaped base and costs only the shape pass.
+ * Generation is pure, so caching it cannot change any result.
  */
-let lastBase: { seed: number; preset: TerrainPresetId; h: Float32Array } | null = null;
+let lastUnshaped: { seed: number; preset: TerrainPresetId; base: UnshapedBase } | null = null;
+let lastShaped: { seed: number; preset: TerrainPresetId; shape: TerrainShapeState; h: Float32Array } | null = null;
 
-function baseFor(seed: number, preset: TerrainPresetId): Float32Array {
-  if (!lastBase || lastBase.seed !== seed || lastBase.preset !== preset) {
-    lastBase = { seed, preset, h: generateBase(seed, preset) };
+/** A fresh copy of the finished base; `remember` lets it replace the memos (it reads them either way). */
+function baseFor(t: TerrainState, remember: boolean): Float32Array {
+  const { seed, preset, shape } = t;
+  if (lastShaped && lastShaped.seed === seed && lastShaped.preset === preset && shapesEqual(lastShaped.shape, shape)) {
+    return lastShaped.h.slice();
   }
-  return lastBase.h.slice();
+  const unshaped =
+    lastUnshaped && lastUnshaped.seed === seed && lastUnshaped.preset === preset ? lastUnshaped.base : generateUnshaped(seed, preset);
+  const h = finishBase(unshaped, shape);
+  if (!remember) return h;
+  lastUnshaped = { seed, preset, base: unshaped };
+  lastShaped = { seed, preset, shape, h };
+  return h.slice();
 }
 
-/** The full sculpted heightmap: generateBase, then every stroke replayed in order. */
-export function buildHeightmap(terrain: TerrainState): Float32Array {
-  const h = baseFor(terrain.seed, terrain.preset);
+export interface BuildOptions {
+  /**
+   * false: use the remembered bases when they match this terrain, but never replace them (the
+   * sample gallery's stills, so building a sample's heightmap never evicts the open scene's
+   * base). Default true.
+   */
+  remember?: boolean;
+}
+
+/** The full sculpted heightmap: the shaped base (generateBase), then every stroke replayed in order. */
+export function buildHeightmap(terrain: TerrainState, opts?: BuildOptions): Float32Array {
+  const h = baseFor(terrain, opts?.remember !== false);
   for (const stroke of terrain.strokes) applyStroke(h, stroke);
   return h;
+}
+
+/** Test hook: "seed:preset" of the remembered unshaped base, or null. */
+export function __rememberedBaseKey(): string | null {
+  return lastUnshaped ? `${lastUnshaped.seed}:${lastUnshaped.preset}` : null;
+}
+
+/** Test hook: "seed:preset:<shapeKey>" of the remembered finished base, or null. */
+export function __rememberedShapedKey(): string | null {
+  return lastShaped ? `${lastShaped.seed}:${lastShaped.preset}:${shapeKey(lastShaped.shape)}` : null;
 }
 
 /**

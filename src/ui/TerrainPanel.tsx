@@ -46,7 +46,7 @@ export const TerrainPanel = memo(function TerrainPanel({ model, onPreset, onRand
                 tabIndex={active ? 0 : -1}
                 className={active ? 'tile tile--relief is-active' : 'tile tile--relief'}
                 data-testid={`terrain-preset-${p.id}`}
-                data-hint={`${p.label}: ${p.description} ${p.note ?? 'Starts afresh at this seed; objects stay.'}`}
+                data-hint={`${p.label}: ${p.description} ${p.note ?? 'Starts afresh at this seed, Shape reset; objects stay.'}`}
                 onClick={() => onPreset(p.id)}
               >
                 <span className={p.thumbnail ? 'tile__img' : 'tile__img is-pending'} style={style} aria-hidden="true" />
@@ -59,7 +59,7 @@ export const TerrainPanel = memo(function TerrainPanel({ model, onPreset, onRand
           type="button"
           className="tile tile--relief tile--dice"
           data-testid="randomize"
-          data-hint="Randomize: roll a new seed for the current preset. Clears sculpting; objects stay. Undo brings it back."
+          data-hint="Randomize: roll a new seed for the current preset. Clears sculpting, keeps Shape; objects stay. Undo brings it back."
           onClick={onRandomize}
         >
           <span className="tile__dice" aria-hidden="true">

@@ -8,12 +8,13 @@ import {
   WATER_LEVEL_MAX,
   WATER_LEVEL_MIN,
 } from '../scene/constants';
-import { DEFAULT_SCENE } from '../scene/defaults';
+import { DEFAULT_SCENE, DEFAULT_SHAPE } from '../scene/defaults';
 import { TERRAIN_PRESET_IDS } from '../scene/types';
 import { normalizeScene } from '../scene/validate';
 import { BENCH_OBJECTS } from '../objects/benchScenes';
-import { PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
+import { PRESET_LOOKS, PRESET_VIEWS, withShape, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
 import { escapeTarget, shortcutFor } from './shortcuts';
+import { thumbKey } from './thumbnails';
 import { eyeAboveWater, eyeHeight, keepEyeAboveWater, minEyeHeight } from './waterGuard';
 
 const key = (k: string, mods: Partial<Record<'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat', boolean>> = {}, altGraph = false) => ({
@@ -73,7 +74,7 @@ describe('terrain presets', () => {
     const dunes = withTerrainPreset(from, 'dunes');
     expect(dunes.material.id).toBe('sandstone');
     expect(dunes.water).toEqual({ enabled: false, level: 0.31 });
-    expect(dunes.terrain).toEqual({ seed: from.terrain.seed, preset: 'dunes', strokes: [] });
+    expect(dunes.terrain).toEqual({ seed: from.terrain.seed, preset: 'dunes', strokes: [], shape: DEFAULT_SHAPE });
     expect(dunes.camera).toEqual({ ...from.camera, ...PRESET_VIEWS.dunes });
     for (const id of TERRAIN_PRESET_IDS) {
       if (PRESET_LOOKS[id]) continue;
@@ -88,8 +89,50 @@ describe('terrain presets', () => {
     for (const id of TERRAIN_PRESET_IDS) expect(withTerrainPreset(from, id).objects).toBe(from.objects);
     const rolled = withTerrainSeed(from, 777);
     expect(rolled.objects).toBe(from.objects);
-    expect(rolled.terrain).toEqual({ seed: 777, preset: from.terrain.preset, strokes: [] });
+    expect(rolled.terrain).toEqual({ seed: 777, preset: from.terrain.preset, strokes: [], shape: from.terrain.shape });
     expect({ ...rolled, terrain: from.terrain }).toEqual(from);
+  });
+
+  it('a preset pick resets the shape, for every preset; Randomize keeps it and clears the strokes', () => {
+    const shape = { roughness: 1.4, erosion: 0.3, terraces: 6, terraceStrength: 0.7 };
+    const stroke = { mode: 'raise' as const, radius: 12, strength: 0.5, points: [10, 10] };
+    const from = { ...DEFAULT_SCENE, terrain: { ...DEFAULT_SCENE.terrain, strokes: [stroke], shape } };
+    for (const id of TERRAIN_PRESET_IDS) {
+      const picked = withTerrainPreset(from, id);
+      expect(picked.terrain.shape, id).toEqual(DEFAULT_SHAPE);
+      expect(picked.terrain.strokes, id).toEqual([]);
+    }
+    const rolled = withTerrainSeed(from, 4321);
+    expect(rolled.terrain).toEqual({ seed: 4321, preset: from.terrain.preset, strokes: [], shape });
+    expect(rolled.terrain.shape).toBe(from.terrain.shape);
+  });
+
+  it('withShape snaps and clamps like a link, keeps the other fields and adds no step for no change', () => {
+    const s = DEFAULT_SCENE;
+    expect(withShape(s, { roughness: 0.123 }).terrain.shape).toEqual({ ...DEFAULT_SHAPE, roughness: 0.12 });
+    expect(withShape(s, { roughness: 3 }).terrain.shape.roughness).toBe(2);
+    expect(withShape(s, { terraces: 6.4 }).terrain.shape.terraces).toBe(6);
+    expect(withShape(s, { terraces: -2 }).terrain.shape.terraces).toBe(0);
+    expect(withShape(s, { erosion: 0.555 }).terrain.shape.erosion).toBe(0.56);
+    const set = withShape(s, { terraces: 4, terraceStrength: 0.6 });
+    expect(withShape(set, { roughness: 1.5 }).terrain.shape).toEqual({ roughness: 1.5, erosion: 0, terraces: 4, terraceStrength: 0.6 });
+    // Unchanged values give back the very same scene (no empty undo step), and the rest is untouched.
+    expect(withShape(set, { terraces: 4 })).toBe(set);
+    expect(withShape(s, { roughness: 1.001 })).toBe(s);
+    expect(withShape(s, {})).toBe(s);
+    expect({ ...set, terrain: s.terrain }).toEqual(s);
+    expect(set.terrain.strokes).toBe(s.terrain.strokes);
+  });
+
+  it('keys the preset tiles by seed, preset and shape', () => {
+    const shape = { ...DEFAULT_SHAPE, terraces: 6 };
+    expect(thumbKey(1234, 'mesa', DEFAULT_SHAPE)).toBe(thumbKey(1234, 'mesa', { ...DEFAULT_SHAPE }));
+    expect(thumbKey(1234, 'mesa', shape)).toBe(thumbKey(1234, 'mesa', { ...shape }));
+    expect(thumbKey(1234, 'mesa', shape)).not.toBe(thumbKey(1234, 'mesa', DEFAULT_SHAPE));
+    for (const patch of [{ roughness: 0.5 }, { erosion: 0.2 }, { terraces: 3 }, { terraceStrength: 0.5 }]) {
+      expect(thumbKey(1234, 'mesa', { ...DEFAULT_SHAPE, ...patch })).not.toBe(thumbKey(1234, 'mesa', DEFAULT_SHAPE));
+    }
+    expect(thumbKey(-1, 'dunes', DEFAULT_SHAPE)).toBe(thumbKey(0xffffffff, 'dunes', DEFAULT_SHAPE));
   });
 
   it('switching the water on over the dunes floods the troughs instead of drowning the whole field', () => {
@@ -153,5 +196,36 @@ describe('shortcuts', () => {
     expect(shortcutFor(key(']', { altKey: true }), true)).toBeNull();
     expect(shortcutFor(key(']', { ctrlKey: true }), true)).toBeNull();
     expect(shortcutFor(key(']'), false)).toBeNull();
+  });
+});
+
+describe('sample gallery rules', () => {
+  it('every sample opens with the eye above the water', async () => {
+    const { SAMPLE_SCENES } = await import('../scene/samples');
+    for (const s of SAMPLE_SCENES) expect({ id: s.id, above: eyeAboveWater(s.scene) }).toEqual({ id: s.id, above: true });
+  });
+
+  it('escapeTarget: the link fallback, the render, the selection, then the samples strip, and only the first', () => {
+    const phases = ['idle', 'rendering', 'result'] as const;
+    for (const linkFallback of [false, true]) {
+      for (const renderPhase of phases) {
+        for (const selection of [null, 0, 4]) {
+          for (const galleryOpen of [false, true]) {
+            const expected = linkFallback
+              ? 'linkFallback'
+              : renderPhase !== 'idle'
+                ? 'render'
+                : selection !== null
+                  ? 'selection'
+                  : galleryOpen
+                    ? 'gallery'
+                    : null;
+            expect(escapeTarget({ linkFallback, renderPhase, selection, galleryOpen })).toBe(expected);
+          }
+        }
+      }
+    }
+    // Callers that know nothing of the strip (the phone viewer passes false) never close it.
+    expect(escapeTarget({ linkFallback: false, renderPhase: 'idle', selection: null })).toBeNull();
   });
 });

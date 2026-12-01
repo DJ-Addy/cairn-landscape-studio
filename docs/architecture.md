@@ -47,8 +47,28 @@ export interface TerrainPresetDef {
 }
 export const TERRAIN_PRESETS: Record<TerrainPresetId, TerrainPresetDef>;
 
-// generate.ts: pure and deterministic, no Math.random, no globals
-export function generateBase(seed: number, preset: TerrainPresetId): Float32Array; // 256², values in [0, relief]
+// generate.ts: pure and deterministic, no Math.random, no globals. Pipeline: recipe -> normalize to
+// [0, 1] -> applyShape -> × border mask -> peak to the preset's relief -> limitSlope (Dunes) -> clamp
+export interface UnshapedBase { preset: TerrainPresetId; field: Float64Array; mask: Float64Array; flat: boolean }
+export function generateUnshaped(seed: number, preset: TerrainPresetId): UnshapedBase; // recipe and border mask only
+export function finishBase(base: UnshapedBase, shape: TerrainShapeState): Float32Array; // reads base, never changes it
+export function generateBase(seed: number, preset: TerrainPresetId, shape = DEFAULT_SHAPE): Float32Array;
+// = finishBase(generateUnshaped(seed, preset), shape); 256², values in [0, relief]
+
+// shape.ts (terrain-shaping spec): the shape pass, CPU only, exactly-rounded operations, ties by index
+export function applyShape(h: Float64Array, n: number, shape: TerrainShapeState): void;
+// in place on an n x n field in [0, 1]: roughness (fine detail around a radius-4 two-pass box blur,
+// rescaled, back to [0, 1]), erosion (erodeField), terraces (terraceValue bands blended by Flatten),
+// then a clamp; returns at once for a neutral shape (roughness 1, erosion 0, terraces 0 or Flatten 0)
+export function erodeField(h: Float64Array, n: number, amount: number): void;
+// priority-flood drainage (heap by (level, index), every texel drains to the edge, hollows lifted by
+// EROSION_FLOOD_EPSILON) + one implicit stream-power incision, receivers first:
+// h = (h + F h_r) / (1 + F), F = amount × EROSION_K (1.5) × sqrt(upstream area) / step; then a 3 x 3 blur of the change
+export function boxBlur(src: Float64Array, n: number, radius: number, passes: number): Float64Array;
+export function shapesEqual(a: TerrainShapeState, b: TerrainShapeState): boolean;
+export function shapeKey(s: TerrainShapeState): string; // "roughness:erosion:terraces:terraceStrength", for cache keys
+export function isNeutralShape(s: TerrainShapeState): boolean;
+// presets.ts also exports terraceValue(x, steps, riser), shared by Canyon's strata and Terraces
 
 // brush.ts: mutates h in place, every value stays in [0, 1]
 export function applyDab(h: Float32Array, mode: BrushMode, cx: number, cy: number, radius: number, strength: number): DirtyRect;
@@ -59,7 +79,12 @@ export function dabWork(mode: BrushMode, radius: number): number; // replay cost
 export function strokeWork(stroke: BrushStroke): number;           // dabWork × dab count
 
 // heightfield.ts
-export function buildHeightmap(terrain: TerrainState): Float32Array; // generateBase + every stroke in order
+export function buildHeightmap(terrain: TerrainState, opts?: { remember?: boolean }): Float32Array; // the shaped base + every stroke in order;
+// two memos: the unshaped base by (seed, preset) and the finished base by (seed, preset, shape), so a
+// Shape change costs only the shape pass; remember: false (the gallery's stills) reads either memo
+// when it matches but never replaces them
+export function __rememberedBaseKey(): string | null; // test hook: "seed:preset" of the remembered unshaped base
+export function __rememberedShapedKey(): string | null; // test hook: "seed:preset:<shapeKey>" of the finished one
 export function sampleHeight(h: Float32Array, u: number, v: number): number; // bilinear, uv clamped
 export function randomSeed(): number; // uint32 from Math.random (UI only, never inside generation)
 
@@ -67,7 +92,8 @@ export function randomSeed(): number; // uint32 from Math.random (UI only, never
 export interface TerrainHit { u: number; v: number; texelX: number; texelY: number; position: Vec3 }
 export function pickTerrain(h: Float32Array, origin: Vec3, dir: Vec3): TerrainHit | null;
 
-// index.ts re-exports all of the above
+// index.ts re-exports the public names above (erodeField, terraceValue and BuildOptions included); the
+// __remembered*Key test hooks are imported from heightfield.ts itself
 ```
 
 Live sculpting and replay must agree: a stroke is recorded as the list of dab centres actually
@@ -82,6 +108,8 @@ export const DEFAULT_ATMOSPHERE: AtmosphereState; // { clouds: { coverage: 0.5, 
 // neutral (each sky preset's own cloud deck, no ground fog); DEFAULT_SCENE.sky.atmosphere is this
 export const DEFAULT_OBJECT: SceneObject; // a Polished stone sphere of size 0.08 at the tile's centre, lift 0, turn 0:
 // what Add places (at the frame-centre hit); DEFAULT_SCENE.objects is []
+export const DEFAULT_SHAPE: TerrainShapeState; // { roughness: 1, erosion: 0, terraces: 0, terraceStrength: 1 }:
+// neutral (the preset as designed); DEFAULT_SCENE.terrain.shape is this (terrain-shaping spec)
 
 // validate.ts: never throws
 export function normalizeScene(input: unknown): Scene; // fills gaps from DEFAULT_SCENE, clamps ranges
@@ -91,6 +119,9 @@ export function normalizeScene(input: unknown): Scene; // fills gaps from DEFAUL
 // filled field by field from DEFAULT_ATMOSPHERE (older links have none), clamped to [0, 1] and
 // snapped to the 0.001 grid
 export function isDefaultAtmosphere(a: AtmosphereState): boolean; // all four values at the default
+export function normalizeShape(x: unknown): TerrainShapeState; // each field from DEFAULT_SHAPE when missing or
+// non-finite, clamped (roughness [0, 2], erosion and Flatten [0, 1], terraces [0, 12]), 0.01 grid, terraces an integer, never -0
+export function isDefaultShape(s: TerrainShapeState): boolean;
 export function normalizeObject(x: unknown): SceneObject | null; // null for a non-record; otherwise exactly the seven
 // keys (kind, material, u, v, lift, size, yaw), each defaulted from DEFAULT_OBJECT, clamped and snapped to the link grid
 // (0.001; yaw wrapped on 0.1°). normalizeScene keeps the first OBJECT_COUNT_MAX (12) valid objects in order.
@@ -101,7 +132,7 @@ export function scenesEqual(a: Scene, b: Scene): boolean;
 
 // serialize.ts: #scene=base64url(deflateRaw(JSON, LINK_DICTIONARY))
 export function encodeScene(scene: Scene): string; // the JSON leaves out every newer block that holds its
-// default (sky.atmosphere, and objects while it is []), so such a scene keeps exactly the payload it had
+// default (terrain.shape, sky.atmosphere, and objects while it is []), each on its own, so such a scene keeps exactly the payload it had
 // before the block existed; decodeScene's normalizeScene fills it back in
 export function decodeScene(encoded: string): Scene | null; // null for garbage; result is normalized.
 // Characters outside the base64url alphabet at either end (the '.', ')', '>', quotes and spaces
@@ -135,6 +166,20 @@ export function listenForSceneLinks(onInvalid?: () => void): () => void; // a #s
 
 Round-trip law (property-tested): for every normalized scene `s`, `decodeScene(encodeScene(s))`
 deep-equals `s` (P1), objects included, in order (P5).
+
+```ts
+// samples.ts (sample-gallery spec): six ready-made scenes, authored as overrides on DEFAULT_SCENE
+export type SampleId = 'squallPeaks' | 'rustPlateau' | 'obsidianShore' | 'frostTable' | 'duneLagoons' | 'moonSpires';
+export const SAMPLE_IDS: readonly SampleId[];                 // display order
+export const SAMPLE_SCENES: readonly SampleScene[];           // { id, name, description, scene }, deep-frozen:
+// scene = normalizeScene(withOverrides(DEFAULT_SCENE, overrides)), so a field a later spec adds takes its default
+export function withOverrides(base: Scene, overrides: SceneOverrides): Scene; // objects merge, arrays replace
+export function sampleById(id: string): SampleScene | undefined;
+export function matchingSample(scene: Scene): SampleScene | null; // the sample this scene shows, whatever its camera
+```
+
+A sample is an ordinary scene: opening one is one undo step, and its link is an ordinary link
+(no sample id travels in it). `samples.test.ts` checks every sample against P1.
 
 Link compatibility: `LINK_DICTIONARY` in serialize.ts is the preset dictionary for deflate and
 is frozen. Editing one byte of it breaks every link already shared, so it is never changed;
@@ -229,8 +274,17 @@ export class CairnRenderer {
                               // because their program is still compiling (false once it failed to build)
   pollObjects(): boolean;     // non-blocking: the objects program can draw them now, so draw a frame
   compilesPending(): boolean; // a scene program is still compiling in the background (render-test waits)
+  // The sample gallery's thumbnails: a still of another scene over its own heights, drawn with the
+  // preview program that scene needs into its own target (never the canvas, the live heightmap or
+  // the live uniforms), at fovScale 1, then read back asynchronously (a pixel-pack buffer and a fence)
+  startStill(scene: Scene, heights: Float32Array, width: number, height: number): 'started' | 'busy' | 'failed';
+  readStill(): StillResult | { status: 'pending' }; // 'pending' until the GPU has drawn it
+  renderStill(scene: Scene, heights: Float32Array, width: number, height: number): StillResult; // blocking (render-test)
   dispose(): void;
 }
+export type StillResult = { status: 'ok'; width: number; height: number; pixels: Uint8ClampedArray } // top-down sRGB
+  | { status: 'busy' }    // a render, a lost context, or the scene's objects program not linked yet (never started by a still)
+  | { status: 'failed' };
 export interface FinalRenderOptions {
   width?: number; height?: number; samples?: number; onProgress?: (p: RenderProgress) => void;
   timeBudgetMs?: number; // default 18 000: refinement samples that would not fit are dropped
@@ -327,6 +381,13 @@ export function PagedSlab<T extends string>(props: {
 // dome; Air: Haze, Clouds, Cloud height, Fog, Fog height, testids sky-tab-sun / sky-tab-air).
 ```
 
+The Sculpt slab is a `PagedSlab` too (terrain-shaping spec R4): Brush (`sculpt-tab-brush`: the four
+tool sockets, Brush size, Strength) and Shape (`sculpt-tab-shape`: Roughness `shape-roughness`, Erosion
+`shape-erosion`, and a `.slider-pair` row of Terraces `shape-terraces` and Flatten
+`shape-terrace-strength`, Flatten disabled while Terraces is Off). Every visit opens on Brush, and a
+tool key (or `SculptModel.toolKey`, which the app bumps on each one) brings it back. The Brush page
+sets the slab's height, as before the feature, and the Shape page fits inside it at every size.
+
 The left rack has two pages (objects spec R6): Land (the Terrain and Sculpt slabs) and Objects
 (`ObjectsPanel`: six add sockets, a sideways-scrolling tray of chips for the placed objects with
 Duplicate and Delete, and for the selected object its finish spheres and the Size, Lift and Turn
@@ -337,6 +398,19 @@ rack is exactly as tall on either page and Material and Water never move. The sw
 (`rack-page-land`, `rack-page-objects`) sits in the head of the first slab; the Objects slab's
 head shows the count ("3/12"). In the stacked editor the switch stays (the pages are modes of the
 viewport) and the page that is not showing leaves the layout; the phone viewer has no racks.
+
+The sample gallery (sample-gallery spec): `GalleryStrip` is a recessed strip of six sample tiles
+(`sample-<id>`, `data-thumb` ready or pending, the sky swatch until the still arrives) and a close
+control (`samples-dismiss`), the first child of the stage above the screen (`stage--samples`), so it
+takes its height from the stage, never from a rack: at most 84, 68 or 54 px by height tier, which
+the 16:9 frame's letterbox absorbs at 1440 x 900, 1280 x 630 and 1093 x 551 (the frame keeps its
+size). The tile row scrolls inside the strip when six 72 px tiles do not fit, and a caption on a
+tile 100 px wide or less drops its capitals and tracking so the name fits whole (a container
+query). The Samples button (`samples-button`, `aria-expanded`, latched while the strip shows) leads
+the top bar's actions. In the stacked editor the screen keeps its height and the page grows by the
+strip (whose tiles keep 72 px there, the height tiers being the desktop studio's), up to 900 px
+wide the top bar puts the scene readout on its own row, and up to 560 px the Samples pill shows its
+icon only, so the wordmark and the actions keep one row. The phone viewer shows neither.
 
 ### `src/app/`, `src/main.tsx`, `src/export/` (wiring)
 
@@ -360,7 +434,10 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   default sea level), the water comes in at the preset's `waterLevel` (Dunes: 0.08, lagoons in
   the troughs; `withWaterSwitched`). Fog that is on keeps its share of the land across a
   terrain change (`withFogForTerrain` in src/app/skySun.ts). Reset view returns to the default yaw
-  and fov with the current preset's framing.
+  and fov with the current preset's framing. A preset pick also resets the terrain shape to
+  `DEFAULT_SHAPE` in the same step; Randomize (`withTerrainSeed`) keeps it. A Shape slider goes
+  through `withShape(scene, patch)` (src/app/presetViews.ts, snapped by `normalizeShape`, the same
+  scene when nothing changes) with a `shape:<field>` coalesce key and `gesture: true`.
 - Objects (src/app/objectEdits.ts, src/app/engine.ts): `withObjectAdded`, `withObjectRemoved`,
   `withObjectDuplicated` and `withObjectChanged` are pure recipes through `normalizeObject` that
   return the same scene when nothing changes. The engine owns the selection
@@ -375,8 +452,10 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   click (within 4 px and 300 ms) there clears the selection. A drag ends when the selection leaves
   its object (Escape, Delete) or anything else changes that object (undo, a pasted link), so it
   never moves another one. On the Land page a drag always orbits or sculpts. The selection
-  follows its object through undo and redo (found again unchanged elsewhere, or edited in place)
-  and clears otherwise. While an object is selected the preview draws a ring around its base on
+  follows its object through undo and redo (found again unchanged elsewhere, or edited in place:
+  `editedInPlace` in src/app/objectEdits.ts, as many objects, the same kind at the index and every
+  other object unchanged) and clears otherwise, so a whole new set of objects (a sample opened, a
+  pasted link, the undo of either) never inherits it. While an object is selected the preview draws a ring around its base on
   the horizontal plane through it (`setBrushCursor` mode `'select'` with `y`). The engine
   publishes whether the preview still lacks the objects (`subscribeObjectsPreparing`,
   `getObjectsPreparing`) for the viewport badge. Keys: Delete or Backspace (without Ctrl, Cmd, Alt
@@ -385,6 +464,24 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   (1 to 4) brings back the Land page. When Delete or Escape removes the control holding the
   keyboard focus, the Objects slab moves the focus to a chip (or the first Add socket). A terrain preset or Randomize (`withTerrainSeed`) keeps the objects, which sit on the new
   ground.
+- Sample gallery (src/app/gallery.ts, sampleThumbnails.ts, prefs.ts): `App` owns `galleryOpen`,
+  shown at start on a first visit that did not arrive on a link (`stripShownAtStart`; main.tsx reads
+  `arrivedOnLink = readSceneLink().status !== 'none'` before `checkBootLink`), hidden by the
+  Samples button (no toast), the close control or Escape ("Samples stay in the top bar."); hiding it
+  or opening a sample writes `localStorage['cairn.gallery.dismissed']`. Opening a sample clears the
+  object selection, then is `updateScene(() => withSample(sample))` (one undo step; `keepEyeAboveWater`) with the toast
+  "Opened <name>. Undo returns to your scene."; the scene readout and the phone title show the
+  sample's name while `matchingSample` finds it. `useSampleThumbnails(engine, ready && !narrow &&
+  galleryOpen)` makes each still once per page load, one step per idle callback (the heightmap with
+  `buildHeightmap(..., { remember: false })`, `Engine.startStill`, then `Engine.readStill`), and a
+  heightmap or a still starts only while `Engine.isQuiet()` (no render, no pointer held, no input
+  pending, the resting frame drawn and 160 ms old); a sample whose objects program is still
+  compiling waits at the back of the queue, and its tile meanwhile shows a provisional still of the
+  sample without its objects (the plain preview program draws it; `data-thumb="partial"`), which the
+  full still replaces. Both thumbnail encoders (the preset tiles' PNGs, the samples' JPEGs) use 2D
+  canvases kept in main memory (`willReadFrequently`), so they never wait on the GPU process while
+  it compiles the final program after the first frame. Escape does the first of: the link fallback, the render,
+  the object selection, the strip (`escapeTarget`; never the strip in the phone viewer).
 - Camera and undo: camera moves (orbit, wheel, keys, trackball, Reset view) are not undo steps
   (`history: 'skip'`). Slider, sun-dome and object-drag gestures update with `gesture: true` and
   call `endCoalesce()` when they end, so a drag held still is one undo step and two separate
@@ -407,9 +504,12 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   The three-column studio tightens in height tiers (890, 760, 700, 620 and 600 px) so every
   control stays on screen without rack scrolling down to 541 px tall, and from 1500 x 1000 up
   the racks widen (zoomed 1.3x from 2200 x 1300).
-- Terrain sync: keep one live `Float32Array`. When `terrain.seed` or `terrain.preset` change, or
-  the stroke list changes in a way that is not "append the stroke we just drew" (undo, redo,
-  loading a link), rebuild with `buildHeightmap` and `setHeightmap`. While dragging a sculpt
+- Terrain sync: keep one live `Float32Array`. When `terrain.seed`, `terrain.preset` or
+  `terrain.shape` change, or the stroke list changes in a way that is not "append the stroke we
+  just drew" (undo, redo, loading a link), rebuild with `buildHeightmap` and `setHeightmap`
+  (which re-seats the objects). A change of the shape alone (`onlyShapeChanged`) waits for the
+  next animation frame, so a Shape drag rebuilds at most once a frame; render, a pointer press,
+  `addObject` and the `heights()` and `objectCentres()` hooks flush it first. While dragging a sculpt
   tool: `pickTerrain` → `applyDab` on the live map → `updateHeightmap(h, rect)` → preview this
   frame. On pointer up, append the recorded stroke with `updateScene` (one undo entry), and mark
   it as already applied so it is not rebuilt.
@@ -420,8 +520,10 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
 
 - `index.html`: the app. `render-test.html`: renderer look-dev page (renders a scene preview and,
   with `#final`, a small final render; hash options for every scene field, including `cover`,
-  `cloudh`, `fog`, `fogh` and `atm=<sky id>` for the atmosphere, and `objs=none|one|demo|worst|tall`
-  or a list of objects, with `compile`, `bench`, `nancheck` and `patch`, are listed in
+  `cloudh`, `fog`, `fogh` and `atm=<sky id>` for the atmosphere, `rough`, `erosion`, `terraces`
+  and `tstr` for the terrain shape, `objs=none|one|demo|worst|tall`
+  or a list of objects, `sample=<id>` to start from a gallery sample, `still=<id>` for a gallery
+  still beside the live preview (`stillMs`, `previewUnchanged`), with `compile`, `bench`, `nancheck` and `patch`, are listed in
   src/render/renderTest.ts). `ui-lab.html`: component gallery with mock data (`#objects`,
   `#selected` and `#full` show the Objects page).
   Only `index.html` is part of the production build.
@@ -430,7 +532,10 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   checksum of the live heightmap), `frames()` (preview frames drawn), `frame()` (the
   `getFrameFit()` rect), `lastToast()` (the text of the latest toast, kept after it fades),
   `selection()` (the selected object or null), `objectCentres()` (each object's bounding-sphere
-  centre on the live heightmap) and `objectsPending()` (the preview still lacks the scene's objects).
+  centre on the live heightmap), `objectsPending()` (the preview still lacks the scene's objects),
+  `readyAt` (the `performance.now()` of the first lit frame), `readyCanvas` (the canvas's CSS size
+  that frame was drawn at), `stills()` (gallery stills read back) and `partialStills()` (of those, the
+  provisional ones without a sample's objects).
 - `node scripts/e2e.mjs [--shots]` (`npm run e2e`) drives the PRD's core flow through the real
   interface with the `data-testid`s (see the header comment), then the review fixes on fresh
   pages (frame guides, undo and the camera, water extremes, Dunes, damaged links, the sculpt
@@ -441,13 +546,21 @@ viewport) and the page that is not showing leaves the layout; the phone viewer h
   under an object, links with objects on desktop and phone, the worst-case link's orbit and render,
   the Objects page at four laptop sizes and in the stacked editor, and the objects verification
   round: gestures held still, Delete and Escape during a drag, the keyboard focus, picking against
-  the drawn silhouettes, a compile failure, a render waiting for its program): 113 checks, non-zero exit on
+  the drawn silhouettes, a compile failure, a render waiting for its program) and terrain shaping
+  (the Brush and Shape pages at seven sizes, one undo step per Shape drag with the heightmap restored,
+  shaped links on desktop and phone, the link at every maximum, preset and Randomize rules, Flatten,
+  the tool keys, the frame rate while Roughness and Erosion are dragged, Brush and Shape as named
+  groups in the stacked editor) and the sample gallery (with its verification round: opening a sample
+  clears the selection, the strip's accessibility snapshot and focus ring, whole captions, more stacked
+  sizes, a live switch to the phone viewer, a render at once on a first visit, and on a browser of its
+  own a still on every tile within 5 s on a cold shader cache): 163 checks on Nov 29, non-zero exit on
   any failure.
 - Unit and property tests sit next to their modules (`src/**/*.test.ts`, Node only); the list
   of files and the spec each serves is in `.kiro/steering/structure.md`. The PRD properties:
   P1 `src/scene/serialize.test.ts`, P2 `src/terrain/generate.test.ts`, P3
-  `src/terrain/brush.test.ts`, P4 `src/materials/blend.test.ts`; and the objects spec's P5
-  `src/scene/serialize.test.ts`.
+  `src/terrain/brush.test.ts`, P4 `src/materials/blend.test.ts`; the objects spec's P5
+  `src/scene/serialize.test.ts`; and terrain shaping's P6 (the shape pass is a no-op at neutral
+  and keeps heights in [0, 1]) `src/terrain/shape.test.ts` and `src/terrain/generate.test.ts`.
 - `node scripts/smoke.mjs --page <path> --out shots/<name>.png [--eval <js>]` starts Vite,
   opens the page in headless Chrome on the real GPU, waits for `__cairn.ready`, fails on console
   errors (shader compile errors), and saves a screenshot you can open and look at.
@@ -465,10 +578,15 @@ Measured on the dev machine's AMD Radeon integrated GPU on Nov 28 (how each is c
 - Final render: 1280 x 720 with shadows, haze and reflections, coarse to fine, in under 20 s.
   Measured 3.9-4.1 s with all 32 samples; the worst-case objects link 4.9 s in the app.
 - Terrain generation: under 50 ms for 256² (measured 17-36 ms per preset); a brush dab and its
-  patch upload well under 4 ms (measured at most 0.15 ms and 0.6 ms).
-- Production bundle: under 400 kB of JS gzipped (measured 131.5 kB; 134.7 kB on Nov 29 with the
-  atmosphere, 150.6 kB with objects), no external network requests at runtime (measured: none,
-  also with objects).
+  patch upload well under 4 ms (measured at most 0.15 ms and 0.6 ms). With every Shape control at
+  its maximum (Nov 29, quiet machine, fastest of 7): the shape pass from a cached base
+  (`finishBase`) 17.5-19.1 ms (budget 30) and a full `generateBase` 35.1-50.4 ms (budget 80); the
+  first, cold call in the browser 70-89 ms quiet (budget 120; 40-52 ms unshaped); a Shape drag keeps the display
+  rate with Erosion at 0 and 34.8 fps with it.
+- Production bundle: under 400 kB of JS gzipped (measured 131.5 kB on Nov 28; on Nov 29 134.7 kB
+  with the atmosphere, 152.4 kB with objects, and 159.45 kB with the sample gallery and
+  terrain shaping after their verification round), no external network requests at runtime
+  (measured: none, also with objects and the gallery's six samples).
 
 ## Originality guardrails
 

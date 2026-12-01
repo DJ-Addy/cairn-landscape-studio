@@ -6,7 +6,7 @@ import { __resetStoreForTests, endCoalesce, getHistory, getScene, undo, updateSc
 import type { Scene, SceneObject } from '../scene/types';
 import { normalizeScene } from '../scene/validate';
 import { duplicateSpot } from '../objects';
-import { withObjectAdded, withObjectChanged, withObjectDuplicated, withObjectRemoved } from './objectEdits';
+import { editedInPlace, withObjectAdded, withObjectChanged, withObjectDuplicated, withObjectRemoved } from './objectEdits';
 
 const obj = (patch: Partial<SceneObject> = {}): SceneObject => ({ ...DEFAULT_OBJECT, ...patch });
 const withObjects = (objects: SceneObject[]): Scene => ({ ...DEFAULT_SCENE, objects });
@@ -51,6 +51,26 @@ describe('object edits', () => {
     expect(withObjectChanged(three, 1, { u: 0.40004 })).toBe(three);
     expect(withObjectChanged(three, 5, { u: 0.1 })).toBe(three);
     expect(withObjectRemoved(DEFAULT_SCENE, 0)).toBe(DEFAULT_SCENE);
+  });
+
+  it('editedInPlace: one object edited keeps the index; a new set of objects never does', () => {
+    // A drag, a slider, a finish, and the undo of each: the selection stays on index 1.
+    for (const patch of [{ u: 0.5 }, { size: 0.2 }, { lift: 0.1 }, { yaw: 90 }, { material: 'gold' as const }]) {
+      const edited = withObjectChanged(three, 1, patch);
+      expect(editedInPlace(three.objects, edited.objects, 1)).toBe(true);
+      expect(editedInPlace(edited.objects, three.objects, 1)).toBe(true);
+    }
+    // A sample opened over a selected sphere: a sphere of the sample's lands at index 0, the
+    // other objects differ, so it is not the object the user picked (sample-gallery review G2).
+    const mine = [obj({ kind: 'sphere', u: 0.59, v: 0.448 })];
+    const sample = [obj({ kind: 'sphere', material: 'mirrorChrome', u: 0.885, v: 0.779 }), obj({ kind: 'torus', material: 'clearGlass' })];
+    expect(editedInPlace(mine, sample, 0)).toBe(false);
+    expect(editedInPlace(sample, mine, 0)).toBe(false);
+    // Same length, another object changed too (a pasted link), a kind change, a bad index.
+    const two = withObjects([obj({ kind: 'sphere', u: 0.1 }), obj({ kind: 'cube', u: 0.3 })]).objects;
+    expect(editedInPlace(two, [obj({ kind: 'sphere', u: 0.2 }), obj({ kind: 'cube', u: 0.4 })], 0)).toBe(false);
+    expect(editedInPlace(two, [obj({ kind: 'cone', u: 0.1 }), two[1]], 0)).toBe(false);
+    for (const bad of [-1, 2, 0.5, Number.NaN]) expect(editedInPlace(two, two, bad)).toBe(false);
   });
 
   it('every edit leaves a scene that a link reopens exactly', () => {

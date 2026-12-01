@@ -8,23 +8,28 @@ import { createRoot, type Root } from 'react-dom/client';
 import { App } from './app/App';
 import { Engine } from './app/engine';
 import { checkBootLink, onUnreadablePastedLink } from './app/linkNotice';
+import { partialStillsDrawn } from './app/sampleThumbnails';
 import { lastToastText } from './app/toasts';
 import { syncUrlWithScene } from './app/urlSync';
+import { readSceneLink } from './scene/serialize';
 import { getScene, listenForSceneLinks } from './scene/store';
 import { Unsupported } from './ui/Unsupported';
 
 type CairnWindow = Window & { __cairn?: Record<string, unknown> };
 
-function mount(root: Root, engine: Engine, ready: boolean): void {
+function mount(root: Root, engine: Engine, ready: boolean, arrivedOnLink: boolean): void {
   root.render(
     <StrictMode>
-      <App engine={engine} ready={ready} />
+      <App engine={engine} ready={ready} arrivedOnLink={arrivedOnLink} />
     </StrictMode>,
   );
 }
 
 function boot(): void {
   const w = window as CairnWindow;
+  // Read before checkBootLink clears an unreadable hash and before urlSync rewrites the address:
+  // a visitor who arrived on any #scene= link does not get the samples strip (sample-gallery R4.2).
+  const arrivedOnLink = readSceneLink().status !== 'none';
   // An unreadable #scene= link already fell back to the default scene in the store; say so
   // once the studio is on screen, and take the bad link out of the address bar now.
   const badLinkNotice = checkBootLink();
@@ -33,9 +38,20 @@ function boot(): void {
   try {
     engine = new Engine({
       onFirstFrame: () => {
-        mount(root, engine, true);
+        // The canvas's CSS size the first lit frame was drawn at (sample-gallery R4.1: the strip is
+        // in the first layout, so the canvas never resizes after this frame).
+        const firstCanvas = document.querySelector('canvas');
+        const readyCanvas = firstCanvas ? { w: firstCanvas.clientWidth, h: firstCanvas.clientHeight } : null;
+        mount(root, engine, true, arrivedOnLink);
         w.__cairn = {
           ready: true,
+          /** performance.now() of the first lit frame (the sample thumbnails are timed from it). */
+          readyAt: performance.now(),
+          readyCanvas,
+          /** Gallery stills rendered since boot (the provisional ones included). */
+          stills: () => engine.stillsDrawn(),
+          /** Of those, provisional stills of a sample without its objects (its objects program still compiling). */
+          partialStills: () => partialStillsDrawn(),
           scene: () => getScene(),
           status: () => engine.getStatus(),
           previewMs: () => engine.getPreviewMs(),
@@ -64,7 +80,7 @@ function boot(): void {
   }
   listenForSceneLinks(onUnreadablePastedLink);
   syncUrlWithScene();
-  mount(root, engine, false);
+  mount(root, engine, false, arrivedOnLink);
   engine.start();
 }
 

@@ -61,6 +61,7 @@ Seven must-haves make the core loop. Nothing else starts until they have no open
 | Sample gallery | Stretch | 6 ready scenes on the start screen, one click to open |
 | Cloud layer | Stretch | One procedural cloud deck with coverage and height controls |
 | Primitive objects | Stretch | Spheres and stacked stones placed on the terrain and included in the render (objects spec: six kinds and six finishes, up to 12 per scene, on the left rack's Objects page) |
+| Terrain shaping | Stretch, cut first | Roughness, Erosion and Terraces (with Flatten) reshape the generated terrain deterministically, on the Sculpt slab's Shape page, carried by the share link (terrain-shaping spec; not in the PRD's table) |
 
 Cut for this build: object import, booleans, animation, a node-based material editor, saved
 accounts.
@@ -76,7 +77,15 @@ Land | Objects switch on the left rack, six kinds (sphere, cube, cylinder, cone,
 six finishes (chrome, glass, gold, polished stone, matte clay, checker), placed at the frame's
 centre, selected and dragged in the viewport on the Objects page, with shadows, reflections,
 refraction through glass, haze and fog in the preview and the render, and carried by the share
-link. The sample gallery and terrain shaping are still specced, not built.
+link. The sample gallery is done too (sample-gallery spec): six original samples (every terrain
+preset, sky preset and material; a storm with mist, valley fog, a chrome and glass composition and
+a gold cairn on a summit rim) in a strip above the viewport, shown on a first visit that did not
+arrive on a link and from the Samples button in the top bar at any time; one click opens a sample
+as one undo step, and each tile is a small render of the sample itself. Terrain shaping is done
+too (terrain-shaping spec): the Sculpt slab's Shape page has Roughness (smoother or crisper fine
+detail), Erosion (a deterministic drainage-and-incision pass that carves branching gullies and
+fills hollows) and Terraces with Flatten (stepped benches), each neutral by default, one undo step
+per drag, reset by a preset pick, kept by Randomize, and carried by the share link only when set.
 
 Feature freeze is Dec 1, end of day: no new features after it, whatever state the stretch list
 is in. Cut lines: if the final render is not working by Nov 29, ship the preview shader at a

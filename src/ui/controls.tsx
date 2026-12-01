@@ -12,6 +12,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { Icon, type IconName } from './icons';
 import { STACKED_QUERY, useMediaQuery } from './useMediaQuery';
@@ -39,6 +40,8 @@ interface GelButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, '
   /** Renders as a latching toggle (aria-pressed) when defined. */
   pressed?: boolean;
   testId?: string;
+  /** React 19 passes ref as a prop; the spread below hands it to the button (focus moves). */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function GelButton({
@@ -441,6 +444,8 @@ export function PagedSlab<T extends string>({
   onPage,
   children,
   className,
+  id,
+  hidden,
 }: {
   title: string;
   icon: IconName;
@@ -449,6 +454,10 @@ export function PagedSlab<T extends string>({
   onPage: (id: T) => void;
   children?: ReactNode;
   className?: string;
+  /** The section's id (aria-controls of the left rack's switch). */
+  id?: string;
+  /** Kept in the layout but not shown or reachable (the left rack's page that is not showing). */
+  hidden?: boolean;
 }) {
   const base = useId();
   const stacked = useMediaQuery(STACKED_QUERY);
@@ -465,7 +474,7 @@ export function PagedSlab<T extends string>({
   );
   const classes = ['slab--paged', stacked ? 'slab--stacked' : '', className ?? ''].filter(Boolean).join(' ');
   return (
-    <Slab title={title} icon={icon} aside={pager} className={classes}>
+    <Slab title={title} icon={icon} aside={pager} className={classes} id={id} hidden={hidden}>
       <div className={stacked ? 'pages pages--all' : 'pages'}>
         {pages.map((p) =>
           stacked ? (

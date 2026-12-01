@@ -52,6 +52,19 @@ export const FOG_HEIGHT_MAX = 1;
 export const WATER_LEVEL_MIN = 0.02;
 export const WATER_LEVEL_MAX = 0.8;
 
+/**
+ * Terrain shape ranges (terrain.shape, terrain-shaping spec). Roughness 1, erosion 0 and
+ * terraces 0 leave the preset as designed; terraces is an integer count of steps.
+ */
+export const SHAPE_ROUGHNESS_MIN = 0;
+export const SHAPE_ROUGHNESS_MAX = 2;
+export const SHAPE_EROSION_MIN = 0;
+export const SHAPE_EROSION_MAX = 1;
+export const SHAPE_TERRACES_MIN = 0;
+export const SHAPE_TERRACES_MAX = 12;
+export const SHAPE_TERRACE_STRENGTH_MIN = 0;
+export const SHAPE_TERRACE_STRENGTH_MAX = 1;
+
 export const BRUSH_RADIUS_MIN = 2;
 export const BRUSH_RADIUS_MAX = 48;
 export const BRUSH_STRENGTH_MIN = 0.01;

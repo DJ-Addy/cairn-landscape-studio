@@ -102,6 +102,14 @@ export function pickTerrain(h: Float32Array, origin: Vec3, dir: Vec3): TerrainHi
 
 `pickTerrain` marches the ray against the terrain's bounding box (x, z in [-1, 1], y in [0, `HEIGHT_SCALE`]), steps in texel-sized increments using `sampleHeight`, and refines the crossing by bisection. It uses the same camera conventions as the shader (`cameraBasis`, `screenRay` in `src/scene/math.ts`); the app passes the preview's `getFrameFit().fovScale` to `screenRay`, because the preview widens its field of view around the 16:9 frame.
 
+### `buildHeightmap` options (sample-gallery spec, Nov 29)
+
+`buildHeightmap(terrain, { remember: false })` builds a terrain without replacing the remembered base
+(the memo that turns undo, redo and link rebuilds into a copy plus stroke replay): it uses the memo
+when it matches and leaves it alone otherwise, so the gallery's sample stills never evict the open
+scene's base. `__rememberedBaseKey()` is the test hook (`"seed:preset"` or null);
+`heightfield.test.ts` checks both.
+
 ## Data Models
 
 ```ts

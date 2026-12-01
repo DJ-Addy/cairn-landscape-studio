@@ -8,6 +8,7 @@ import { OBJECT_MATERIALS, OBJECT_SHAPES } from '../objects';
 import { BRUSH_RADIUS_MAX, BRUSH_RADIUS_MIN, OBJECT_COUNT_MAX, WATER_LEVEL_MAX, WATER_LEVEL_MIN } from '../scene/constants';
 import { DEFAULT_SCENE } from '../scene/defaults';
 import { clamp } from '../scene/math';
+import { matchingSample, sampleById } from '../scene/samples';
 import { sceneToUrl } from '../scene/serialize';
 import { endCoalesce, getScene, redo, undo, updateScene, useHistory, useScene } from '../scene/store';
 import { MATERIAL_IDS, OBJECT_KINDS, OBJECT_MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type SceneObject } from '../scene/types';
@@ -24,6 +25,7 @@ import type {
   ObjectMaterialOption,
   ObjectsModel,
   PreviewScale,
+  ShapePatch,
   SkyPresetOption,
   StudioActions,
   StudioModel,
@@ -31,10 +33,12 @@ import type {
 } from '../ui/types';
 import { NARROW_QUERY, useMediaQuery } from '../ui/useMediaQuery';
 import type { Engine } from './engine';
-import { loadPrefs, savePrefs } from './prefs';
+import { gallerySamples, sampleOpenedToast, SAMPLES_DISMISSED_TOAST, stripShownAtStart, withSample } from './gallery';
+import { loadGalleryDismissed, loadPrefs, saveGalleryDismissed, savePrefs } from './prefs';
+import { useSampleThumbnails } from './sampleThumbnails';
 import { withObjectChanged, withObjectDuplicated, withObjectRemoved } from './objectEdits';
 import { escapeTarget, useShortcuts } from './shortcuts';
-import { PRESET_DEFAULT_NOTE, PRESET_LOOKS, PRESET_VIEWS, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
+import { PRESET_DEFAULT_NOTE, PRESET_LOOKS, PRESET_VIEWS, withShape, withTerrainPreset, withTerrainSeed, withWaterSwitched } from './presetViews';
 import { withAtmosphere, withSkyPreset } from './skySun';
 import { usePresetThumbnails } from './thumbnails';
 import { showToast, useToast } from './toasts';
@@ -87,6 +91,11 @@ function atmosphereKey(patch: AtmospherePatch): string {
   return `atmosphere:${fields.join(',')}`;
 }
 
+/** One undo step per Shape slider: a drag on Terraces never merges with one on Roughness. */
+function shapeCoalesceKey(patch: ShapePatch): string {
+  return `shape:${Object.keys(patch).join(',')}`;
+}
+
 /** Moves the engine's canvas into whichever layout is mounted, without recreating it. */
 function CanvasHost({ canvas }: { canvas: HTMLCanvasElement }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -101,7 +110,11 @@ function CanvasHost({ canvas }: { canvas: HTMLCanvasElement }) {
   return <div ref={ref} className="canvas-host" />;
 }
 
-export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
+/**
+ * arrivedOnLink: the page was opened on a #scene= link, readable or not (read in main.tsx before
+ * anything rewrites the address bar); the samples strip then starts hidden (sample-gallery R4.2).
+ */
+export function App({ engine, ready, arrivedOnLink = false }: { engine: Engine; ready: boolean; arrivedOnLink?: boolean }) {
   const scene = useScene();
   const history = useHistory();
   const status = useSyncExternalStore(engine.subscribeStatus, engine.getStatus, engine.getStatus);
@@ -109,6 +122,8 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
 
   const [prefs] = useState(loadPrefs);
   const [tool, setTool] = useState<Tool>('orbit');
+  /** Tool keys pressed: each shows the Sculpt slab's Brush page, where the lit tool is. */
+  const [toolKey, setToolKey] = useState(0);
   const [brushRadius, setBrushRadius] = useState(prefs.brushRadius);
   const [brushStrength, setBrushStrength] = useState(prefs.brushStrength);
   const [previewScale, setPreviewScale] = useState<PreviewScale>(prefs.previewScale);
@@ -117,6 +132,11 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
   const [linkFallback, setLinkFallback] = useState<string | null>(null);
   const [previewMs, setPreviewMs] = useState<number | null>(null);
   const [leftPage, setLeftPage] = useState<LeftPage>('land');
+  // Shown from the first layout on a first visit that did not arrive on a link, so the canvas
+  // has its final size before the first lit frame (sample-gallery R4.1).
+  const [galleryOpen, setGalleryOpen] = useState(() => stripShownAtStart({ arrivedOnLink, dismissed: loadGalleryDismissed() }));
+  const galleryOpenRef = useRef(galleryOpen);
+  galleryOpenRef.current = galleryOpen;
   const selection = useSyncExternalStore(engine.subscribeSelection, engine.getSelection, engine.getSelection);
   const objectsPreparing = useSyncExternalStore(engine.subscribeObjectsPreparing, engine.getObjectsPreparing, engine.getObjectsPreparing);
   const thumbs = usePresetThumbnails(scene.terrain.seed, ready && !narrow);
@@ -156,6 +176,13 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     }
   }, []);
 
+  /** Hides the strip and remembers that this browser has met it; the close control and Escape say where it went. */
+  const closeGallery = useCallback((withToast: boolean) => {
+    setGalleryOpen(false);
+    saveGalleryDismissed();
+    if (withToast) showToast(SAMPLES_DISMISSED_TOAST);
+  }, []);
+
   const download = useCallback(async () => {
     try {
       const name = await engine.download();
@@ -175,7 +202,8 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     return {
       // Framing and suggested look (Dunes: sandstone, no water) land in the same undo step.
       onTerrainPreset: (id) => updateScene((s) => keepEyeAboveWater(withTerrainPreset(s, id))),
-      // A new seed for the same preset; sculpting is cleared, objects stay (objects spec R10.1).
+      // A new seed for the same preset; sculpting is cleared, the shape and objects stay
+      // (terrain-shaping R6.2, objects spec R10.1).
       onRandomize: () => updateScene((s) => withTerrainSeed(s, randomSeed())),
       onTool: setTool,
       onBrushRadius: setBrushRadius,
@@ -188,6 +216,9 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       // Colours, sun, haze, clouds and fog together: one undo step.
       onSkyPreset: (id) => updateScene((s) => withSkyPreset(s, id)),
       onHaze: (haze) => updateScene((s) => ({ ...s, sky: { ...s.sky, haze } }), { coalesceKey: 'haze', gesture: true }),
+      // A Shape slider: snapped like a link, one undo step per gesture (onSliderCommit ends it);
+      // the engine rebuilds the terrain at most once per frame.
+      onShape: (patch) => updateScene((s) => withShape(s, patch), { coalesceKey: shapeCoalesceKey(patch), gesture: true }),
       onAtmosphere: (patch) =>
         updateScene((s) => ({ ...s, sky: withAtmosphere(s.sky, patch) }), { coalesceKey: atmosphereKey(patch), gesture: true }),
       onMaterial: (id) => updateScene((s) => ({ ...s, material: { id } })),
@@ -238,17 +269,41 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       onObjectSize: (size) => changeSelected({ size }, 'object-size'),
       onObjectLift: (lift) => changeSelected({ lift }, 'object-lift'),
       onObjectTurn: (yaw) => changeSelected({ yaw }, 'object-turn'),
+      // The whole scene, one undo step; any render is left by the store change (Engine.onStore).
+      // Opening the sample already open only brings its view back (the camera is not an undo step).
+      // The selection is cleared first, as Delete does: the sample's objects are not the one picked.
+      onOpenSample: (id) => {
+        const sample = sampleById(id);
+        if (!sample) return;
+        engine.setSelection(null);
+        updateScene(() => withSample(sample));
+        saveGalleryDismissed();
+        showToast(sampleOpenedToast(sample.name));
+      },
+      onToggleGallery: () => {
+        if (galleryOpenRef.current) closeGallery(false);
+        else setGalleryOpen(true);
+      },
+      onDismissGallery: () => closeGallery(true),
     };
-  }, [engine, copyLink, download]);
+  }, [engine, copyLink, download, closeGallery]);
 
   useShortcuts(
     {
       render: () => {
         if (engine.getStatus().phase !== 'rendering') engine.startRender();
       },
-      // Escape does the first that applies: the link fallback, the render, the object selection (R9.2).
+      // Escape does the first that applies: the link fallback, the render, the object selection
+      // (objects R9.2), the samples strip (sample-gallery R3.12; never in the phone viewer).
       escape: () => {
-        switch (escapeTarget({ linkFallback: linkFallback !== null, renderPhase: engine.getStatus().phase, selection: engine.getSelection() })) {
+        switch (
+          escapeTarget({
+            linkFallback: linkFallback !== null,
+            renderPhase: engine.getStatus().phase,
+            selection: engine.getSelection(),
+            galleryOpen: galleryOpen && !narrow,
+          })
+        ) {
           case 'linkFallback':
             setLinkFallback(null);
             break;
@@ -258,11 +313,15 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
           case 'selection':
             engine.setSelection(null);
             break;
+          case 'gallery':
+            closeGallery(true);
+            break;
         }
       },
       // A tool key picks the tool and brings the Land page back, where the tool is (R9.3).
       tool: (t) => {
         setTool(t);
+        setToolKey((k) => k + 1);
         actions.onLeftPage('land');
       },
       // Delete and Backspace remove the selected object, only on the Objects page (R9.1).
@@ -282,6 +341,7 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
       seed: terrain.seed,
       preset: terrain.preset,
       strokeCount: terrain.strokes.length,
+      shape: terrain.shape,
       presets: TERRAIN_PRESET_IDS.map((id) => ({
         id,
         label: TERRAIN_PRESETS[id].label,
@@ -290,11 +350,11 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
         thumbnail: thumbs[id],
       })),
     }),
-    [terrain.seed, terrain.preset, terrain.strokes.length, thumbs],
+    [terrain.seed, terrain.preset, terrain.strokes.length, terrain.shape, thumbs],
   );
   const sculptModel = useMemo(
-    () => ({ tool, radius: brushRadius, strength: brushStrength }),
-    [tool, brushRadius, brushStrength],
+    () => ({ tool, radius: brushRadius, strength: brushStrength, toolKey }),
+    [tool, brushRadius, brushStrength, toolKey],
   );
   const skyModel = useMemo(
     () => ({
@@ -322,6 +382,13 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     }),
     [scene.objects, selection],
   );
+  const sampleThumbs = useSampleThumbnails(engine, ready && !narrow && galleryOpen);
+  const opened = useMemo(() => matchingSample(scene), [scene]);
+  const gallerySampleList = useMemo(() => gallerySamples(sampleThumbs), [sampleThumbs]);
+  const galleryModel = useMemo(
+    () => ({ samples: gallerySampleList, open: galleryOpen, openedId: opened?.id ?? null }),
+    [gallerySampleList, galleryOpen, opened],
+  );
   const viewModel = useMemo(
     () => ({ yaw: camera.yaw, pitch: camera.pitch, distance: camera.distance, previewScale }),
     [camera.yaw, camera.pitch, camera.distance, previewScale],
@@ -343,6 +410,7 @@ export function App({ engine, ready }: { engine: Engine; ready: boolean }) {
     leftPage,
     objects: objectsModel,
     objectsPreparing,
+    gallery: galleryModel,
   };
 
   return <Studio model={model} actions={actions} viewport={<CanvasHost canvas={engine.canvas} />} />;

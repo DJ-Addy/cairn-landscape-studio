@@ -1,14 +1,20 @@
 /**
- * Base terrain generation: preset recipe -> normalize -> soft border -> normalize again to the
- * preset's relief -> (for sand) slopes limited to the angle of repose.
- * Pure and deterministic: same (seed, preset) gives a bit-identical heightmap in any browser.
+ * Base terrain generation: preset recipe -> normalize -> (terrain shape) -> soft border ->
+ * normalize again to the preset's relief -> (for sand) slopes limited to the angle of repose.
+ * Pure and deterministic: same (seed, preset, shape) gives a bit-identical heightmap in any browser.
+ *
+ * Split in two so a Shape drag does not regenerate the noise: generateUnshaped (the recipe, its
+ * normalization and the border mask; depends on seed and preset only, so it is cached) and
+ * finishBase (the shape pass, the border, the relief, slumping and the clamp).
  */
 import { HEIGHT_SCALE, HEIGHTMAP_SIZE, WORLD_HALF } from '../scene/constants';
-import type { TerrainPresetId } from '../scene/types';
+import { DEFAULT_SHAPE } from '../scene/defaults';
+import type { TerrainPresetId, TerrainShapeState } from '../scene/types';
 import { createNoiseKit } from './kit';
 import { fbm, smoothstep } from './noise';
 import { toSeed } from './prng';
 import { TERRAIN_PRESETS, type TerrainPresetDef } from './presets';
+import { applyShape } from './shape';
 
 /** Noise channel for the coastline wobble of the soft border (unused by the recipes). */
 const BORDER_CHANNEL = 0xb0de;
@@ -20,32 +26,45 @@ const BORDER_WOBBLE = 0.015;
  */
 const BORDER_FLAT = 0.024;
 
-export function generateBase(seed: number, preset: TerrainPresetId): Float32Array {
-  const def: TerrainPresetDef = TERRAIN_PRESETS[preset] ?? TERRAIN_PRESETS.peaks;
+/** The preset's field before any shape: cached by seed and preset, never mutated. */
+export interface UnshapedBase {
+  /** Resolved: an unknown id falls back to 'peaks'. */
+  readonly preset: TerrainPresetId;
+  /** The recipe's output normalized to [0, 1], HEIGHTMAP_SIZE². */
+  readonly field: Float64Array;
+  /** The soft border: 0 at the edge, 1 inside. */
+  readonly mask: Float64Array;
+  /** Degenerate recipe output (hi <= lo): finishBase returns flat ground. */
+  readonly flat: boolean;
+}
+
+/** The recipe, normalized to [0, 1], and the border mask. Depends on seed and preset only. */
+export function generateUnshaped(seed: number, preset: TerrainPresetId): UnshapedBase {
+  const id: TerrainPresetId = TERRAIN_PRESETS[preset] ? preset : 'peaks';
+  const def: TerrainPresetDef = TERRAIN_PRESETS[id];
   const kit = createNoiseKit(toSeed(seed));
-  const field = def.recipe(kit);
+  const recipe = def.recipe(kit);
   const n = HEIGHTMAP_SIZE;
-  const raw = new Float64Array(n * n);
+  const field = new Float64Array(n * n);
+  const mask = new Float64Array(n * n);
   let lo = Infinity;
   let hi = -Infinity;
   for (let y = 0; y < n; y++) {
     const v = (y + 0.5) / n;
     for (let x = 0; x < n; x++) {
       const i = y * n + x;
-      const h = field((x + 0.5) / n, v, i);
-      raw[i] = h;
+      const h = recipe((x + 0.5) / n, v, i);
+      field[i] = h;
       if (h < lo) lo = h;
       if (h > hi) hi = h;
     }
   }
-
-  const out = new Float32Array(n * n);
-  if (!(hi > lo)) return out; // degenerate recipe output: flat ground rather than NaN
+  // Degenerate recipe output: flat ground rather than NaN (and no border noise drawn, as before).
+  if (!(hi > lo)) return { preset: id, field: field.fill(0), mask, flat: true };
 
   const noise = kit.noise(BORDER_CHANNEL);
   const wobble = kit.coarse((u, v) => fbm(noise, u * 5, v * 5, 2), 33);
   const span = hi - lo;
-  let peak = 0;
   for (let y = 0; y < n; y++) {
     const dv = distanceToEdge((y + 0.5) / n);
     for (let x = 0; x < n; x++) {
@@ -53,25 +72,52 @@ export function generateBase(seed: number, preset: TerrainPresetId): Float32Arra
       // The product of two per-axis ramps rounds the corners; the wobble keeps the shoreline
       // from being a straight line.
       const w = BORDER_WOBBLE * wobble[i];
-      const mask = smoothstep(BORDER_FLAT, def.edge, distanceToEdge((x + 0.5) / n) + w) * smoothstep(BORDER_FLAT, def.edge, dv + w);
-      const h = ((raw[i] - lo) / span) * mask;
-      raw[i] = h;
-      if (h > peak) peak = h;
+      mask[i] = smoothstep(BORDER_FLAT, def.edge, distanceToEdge((x + 0.5) / n) + w) * smoothstep(BORDER_FLAT, def.edge, dv + w);
+      // The same two operations, in the same order, as the multiply in finishBase used to
+      // follow, so the neutral shape gives bit-identical terrain (pinned in generate.test.ts).
+      field[i] = (field[i] - lo) / span;
     }
+  }
+  return { preset: id, field, mask, flat: false };
+}
+
+/**
+ * The finished base heightmap from an unshaped one: the terrain shape (applyShape), the soft
+ * border, the relief, slumping and the clamp. Reads `base` without changing it, so a cached
+ * base serves every shape.
+ */
+export function finishBase(base: UnshapedBase, shape: TerrainShapeState): Float32Array {
+  const n = HEIGHTMAP_SIZE;
+  const out = new Float32Array(n * n);
+  if (base.flat) return out;
+  const def: TerrainPresetDef = TERRAIN_PRESETS[base.preset];
+  const h = base.field.slice();
+  applyShape(h, n, shape);
+  const mask = base.mask;
+  let peak = 0;
+  for (let i = 0; i < n * n; i++) {
+    const v = h[i] * mask[i];
+    h[i] = v;
+    if (v > peak) peak = v;
   }
   if (!(peak > 0)) return out;
   // The highest point lands on the preset's relief (1 for most presets).
   const relief = def.relief > 0 && def.relief < 1 ? def.relief : 1;
-  for (let i = 0; i < n * n; i++) raw[i] = (raw[i] / peak) * relief;
+  for (let i = 0; i < n * n; i++) h[i] = (h[i] / peak) * relief;
   if (def.talus !== undefined && def.talus > 0) {
     // World rise over run -> heightmap units per texel.
-    limitSlope(raw, n, (def.talus * 2 * WORLD_HALF) / n / HEIGHT_SCALE);
+    limitSlope(h, n, (def.talus * 2 * WORLD_HALF) / n / HEIGHT_SCALE);
   }
   for (let i = 0; i < n * n; i++) {
-    const h = raw[i];
-    out[i] = h > 1 ? 1 : h < 0 ? 0 : h;
+    const v = h[i];
+    out[i] = v > 1 ? 1 : v < 0 ? 0 : v;
   }
   return out;
+}
+
+/** Pure and deterministic; equals finishBase(generateUnshaped(seed, preset), shape). */
+export function generateBase(seed: number, preset: TerrainPresetId, shape: TerrainShapeState = DEFAULT_SHAPE): Float32Array {
+  return finishBase(generateUnshaped(seed, preset), shape);
 }
 
 const distanceToEdge = (t: number): number => (t < 0.5 ? t : 1 - t);

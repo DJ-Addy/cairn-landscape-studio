@@ -10,7 +10,7 @@
  */
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
 import type { Scene } from './types';
-import { isDefaultAtmosphere, normalizeScene } from './validate';
+import { isDefaultAtmosphere, isDefaultShape, normalizeScene } from './validate';
 
 /** Name of the hash parameter that carries the scene. */
 export const SCENE_HASH_PARAM = 'scene';
@@ -105,19 +105,26 @@ export function base64UrlToBytes(text: string): Uint8Array | null {
  * The JSON a link carries: the normalized scene with every newer block left out while it holds
  * its default, so a scene that does not use a newer feature keeps exactly the link it had
  * before that feature existed (and the frozen dictionary keeps it short). normalizeScene fills
- * the blocks back in on decode, so the round trip is still exact (P1 and P5). Today that is
- * sky.atmosphere at DEFAULT_ATMOSPHERE and an empty objects list; a later block (terrain shape)
- * follows the same rule here.
+ * the blocks back in on decode, so the round trip is still exact (P1 and P5): terrain.shape at
+ * DEFAULT_SHAPE, sky.atmosphere at DEFAULT_ATMOSPHERE and an empty objects list.
  */
 function linkJson(scene: Scene): string {
   const s = normalizeScene(scene);
-  // Key order is kept everywhere (preset, sun, haze; ... camera), so a scene that holds every
-  // newer block at its default gives exactly the bytes of the first link format.
-  const { objects, ...rest } = s;
-  const withObjects = objects.length > 0 ? s : rest;
-  if (!isDefaultAtmosphere(s.sky.atmosphere)) return JSON.stringify(withObjects);
-  const { atmosphere: _default, ...sky } = s.sky;
-  return JSON.stringify({ ...withObjects, sky });
+  // Each block is left out on its own, whatever the others hold. Reassigning a key keeps its
+  // place in the key order (v, terrain, sky, ... camera; seed, preset, strokes; preset, sun,
+  // haze), so a scene that holds every newer block at its default gives exactly the bytes of
+  // the first link format.
+  const out: Record<string, unknown> = { ...s };
+  if (isDefaultShape(s.terrain.shape)) {
+    const { shape: _default, ...terrain } = s.terrain;
+    out.terrain = terrain;
+  }
+  if (isDefaultAtmosphere(s.sky.atmosphere)) {
+    const { atmosphere: _default, ...sky } = s.sky;
+    out.sky = sky;
+  }
+  if (s.objects.length === 0) delete out.objects;
+  return JSON.stringify(out);
 }
 
 /** Encodes a scene (normalized first) as a compact URL-safe string. */

@@ -12,7 +12,7 @@ import {
   wrap360,
 } from './domeMath';
 import { overheadSky, splitLayers } from './swatch';
-import { formatBearing, formatFps, formatSeed, stageLabel } from './format';
+import { formatBearing, formatCount, formatFps, formatMultiplier, formatSeed, stageLabel } from './format';
 import { sunDirection } from '../scene/math';
 
 const angleDiff = (a: number, b: number) => Math.abs(((a - b + 540) % 360) - 180);
@@ -135,6 +135,16 @@ describe('swatches and labels', () => {
   it('formats seeds in decimal, as in the PNG file name', () => {
     expect(formatSeed(2718)).toBe('2718');
     expect(formatSeed(0xffffffff)).toBe('4294967295');
+  });
+
+  it('formats the Shape readouts: Roughness as a multiplier, Terraces as a count with Off', () => {
+    expect(formatMultiplier(1)).toBe('×1.00');
+    expect(formatMultiplier(0.5)).toBe('×0.50');
+    expect(formatMultiplier(1.35)).toBe('×1.35');
+    expect(formatMultiplier(2)).toBe('×2.00');
+    expect(formatCount(0)).toBe('Off');
+    expect(formatCount(6)).toBe('6');
+    expect(formatCount(12)).toBe('12');
   });
 
   it('formats bearings and preview speed without jargon', () => {

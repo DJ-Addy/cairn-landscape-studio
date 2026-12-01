@@ -22,6 +22,18 @@ function sameObject(a: SceneObject, b: SceneObject): boolean {
   );
 }
 
+/**
+ * Whether `next` is `prev` with only the object at `i` edited (one drag, slider or finish change,
+ * or the undo of one): as many objects, the same kind at `i`, every other object unchanged. The
+ * engine keeps the selection on index `i` only then (a sample opened or a link pasted is not an
+ * edit in place, even when an object of the same kind lands at that index).
+ */
+export function editedInPlace(prev: readonly SceneObject[], next: readonly SceneObject[], i: number): boolean {
+  if (prev.length !== next.length || !Number.isInteger(i) || i < 0 || i >= next.length) return false;
+  if (next[i].kind !== prev[i].kind) return false;
+  return next.every((o, j) => j === i || sameObject(o, prev[j]));
+}
+
 const validIndex = (s: Scene, index: number): boolean => Number.isInteger(index) && index >= 0 && index < s.objects.length;
 
 /** The scene with `obj` (normalized) appended; the same scene at OBJECT_COUNT_MAX. */

@@ -1,7 +1,7 @@
 import { timingLimit } from '../testTiming';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE } from './defaults';
+import { DEFAULT_ATMOSPHERE, DEFAULT_OBJECT, DEFAULT_SCENE, DEFAULT_SHAPE } from './defaults';
 import { arbRawScene, arbScene, sceneProblems } from './scene.arb';
 import {
   CLOUD_ALTITUDE_MAX,
@@ -22,7 +22,16 @@ import {
 } from './constants';
 import { buildHeightmap, generateBase, strokeWork } from '../terrain';
 import type { BrushMode, BrushStroke, Scene, SceneObject } from './types';
-import { MAX_STROKE_POINTS, MAX_STROKE_WORK, capStrokes, normalizeObject, normalizeScene, scenesEqual } from './validate';
+import {
+  MAX_STROKE_POINTS,
+  MAX_STROKE_WORK,
+  capStrokes,
+  isDefaultShape,
+  normalizeObject,
+  normalizeScene,
+  normalizeShape,
+  scenesEqual,
+} from './validate';
 
 /** fc.anything at its wildest: null prototypes, sparse arrays, boxed values, maps, typed arrays… */
 const anythingWild = fc.anything({
@@ -249,6 +258,9 @@ describe('normalizeScene', () => {
     });
     expect(sceneProblems(s)).toEqual([]);
     expect(Object.keys(s.sky).sort()).toEqual(['atmosphere', 'haze', 'preset', 'sun']);
+    const shaped = normalizeScene({ terrain: { ...DEFAULT_SCENE.terrain, junk: 1, shape: { ...DEFAULT_SHAPE, terraces: 4, wobble: 2 } } });
+    expect(Object.keys(shaped.terrain)).toEqual(['seed', 'preset', 'strokes', 'shape']);
+    expect(Object.keys(shaped.terrain.shape)).toEqual(['roughness', 'erosion', 'terraces', 'terraceStrength']);
   });
 
   it(`caps total stroke points at ${MAX_STROKE_POINTS}, dropping the oldest strokes first`, () => {
@@ -295,7 +307,7 @@ describe('normalizeScene', () => {
   it('bounds the replay of the costliest stroke list a link can carry', () => {
     // A crafted 60 000-dab link used to replay for 10 s. Now every brush mode and radius,
     // packed up to the caps, replays in about 100 ms; the bound here leaves room for slow CI.
-    buildHeightmap({ seed: 1234, preset: 'peaks', strokes: [] }); // warm the base cache and the JIT
+    buildHeightmap({ seed: 1234, preset: 'peaks', strokes: [], shape: DEFAULT_SHAPE }); // warm the base cache and the JIT
     const timings: string[] = [];
     let worst = 0;
     for (const [mode, radius] of [['smooth', 48], ['smooth', 8], ['smooth', 4], ['raise', 16], ['lower', 48], ['raise', 8]] as const) {
@@ -432,6 +444,65 @@ describe('normalizeScene: atmosphere', () => {
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('normalizeScene: terrain shape', () => {
+  it('fills a missing or partial shape from DEFAULT_SHAPE, one field at a time', () => {
+    expect(DEFAULT_SCENE.terrain.shape).toEqual(DEFAULT_SHAPE);
+    expect(DEFAULT_SHAPE).toEqual({ roughness: 1, erosion: 0, terraces: 0, terraceStrength: 1 });
+    expect(isDefaultShape(DEFAULT_SHAPE)).toBe(true);
+    const { shape: _dropped, ...oldTerrain } = DEFAULT_SCENE.terrain;
+    expect(normalizeScene({ ...DEFAULT_SCENE, terrain: oldTerrain }).terrain.shape).toEqual(DEFAULT_SHAPE);
+    expect(normalizeScene(undefined).terrain.shape).toEqual(DEFAULT_SHAPE);
+    expect(normalizeScene({ terrain: { shape: { terraces: 5 } } }).terrain.shape).toEqual({ ...DEFAULT_SHAPE, terraces: 5 });
+    expect(withField('terrain.shape', 'rough').terrain.shape).toEqual(DEFAULT_SHAPE);
+    expect(withField('terrain.shape', [1.5, 0.2]).terrain.shape).toEqual(DEFAULT_SHAPE);
+  });
+
+  it('clamps, snaps and defaults each field; terraces are whole numbers and never -0', () => {
+    expect(withField('terrain.shape.roughness', 3).terrain.shape.roughness).toBe(2);
+    expect(withField('terrain.shape.roughness', -1).terrain.shape.roughness).toBe(0);
+    expect(withField('terrain.shape.roughness', 0.123).terrain.shape.roughness).toBe(0.12);
+    expect(withField('terrain.shape.roughness', NaN).terrain.shape.roughness).toBe(1);
+    expect(withField('terrain.shape.erosion', Infinity).terrain.shape.erosion).toBe(0);
+    expect(withField('terrain.shape.erosion', 0.456).terrain.shape.erosion).toBe(0.46);
+    expect(withField('terrain.shape.terraces', 6.6).terrain.shape.terraces).toBe(7);
+    expect(withField('terrain.shape.terraces', 6.4).terrain.shape.terraces).toBe(6);
+    expect(withField('terrain.shape.terraces', 40).terrain.shape.terraces).toBe(12);
+    expect(withField('terrain.shape.terraces', null).terrain.shape.terraces).toBe(0);
+    expect(withField('terrain.shape.terraceStrength', 1.2).terrain.shape.terraceStrength).toBe(1);
+    expect(withField('terrain.shape.terraceStrength', '0.5').terrain.shape.terraceStrength).toBe(1);
+    // JSON writes -0 as 0, so -0 must never survive normalization.
+    expect(Object.is(normalizeShape({ terraces: -0 }).terraces, 0)).toBe(true);
+    expect(Object.is(normalizeShape({ terraces: -0.3 }).terraces, 0)).toBe(true);
+    expect(Object.is(normalizeShape({ erosion: -0.001 }).erosion, 0)).toBe(true);
+    expect(Object.is(normalizeShape({ roughness: -0 }).roughness, 0)).toBe(true);
+  });
+
+  it('is idempotent, JSON-safe and never aliases DEFAULT_SHAPE', () => {
+    const once = normalizeShape(undefined);
+    expect(once).toEqual(DEFAULT_SHAPE);
+    expect(once).not.toBe(DEFAULT_SHAPE);
+    expect(normalizeScene(DEFAULT_SCENE).terrain.shape).not.toBe(DEFAULT_SHAPE);
+    fc.assert(
+      fc.property(fc.anything({ maxDepth: 2, withNullPrototype: true, withBoxedValues: true }), arbRawScene, (shape, raw) => {
+        const s = normalizeShape(shape);
+        expect(normalizeShape(s)).toEqual(s);
+        expect(JSON.parse(JSON.stringify(s))).toEqual(s);
+        const scene = normalizeScene(raw);
+        expect(normalizeScene(scene).terrain.shape).toEqual(scene.terrain.shape);
+        expect(sceneProblems(normalizeScene({ terrain: { shape } }))).toEqual([]);
+      }),
+      { numRuns: 500 },
+    );
+  });
+
+  it('isDefaultShape is true only for the default, field for field', () => {
+    expect(isDefaultShape(normalizeShape({}))).toBe(true);
+    for (const patch of [{ roughness: 1.01 }, { erosion: 0.01 }, { terraces: 1 }, { terraceStrength: 0.99 }]) {
+      expect(isDefaultShape(normalizeShape({ ...DEFAULT_SHAPE, ...patch })), JSON.stringify(patch)).toBe(false);
+    }
   });
 });
 

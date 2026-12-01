@@ -6,10 +6,24 @@
  *   cover, cloudh, fog, fogh  the atmosphere: cloud coverage and height, fog density and height,
  *                             each 0..1 (defaults 0.5, 0.5, 0, 0.3: the preset's own deck, no fog)
  *   atm=<sky id>              the atmosphere that sky preset suggests (cover etc. still override)
+ *   rough, erosion, terraces, tstr   the terrain shape: roughness 0..2, erosion 0..1, terraces
+ *                             0..12 and Flatten 0..1 (defaults 1, 0, 0, 1: the preset as designed),
+ *                             e.g. #preset=mesa&terraces=6 or #bench&preset=canyon&erosion=1
  *   objs=none|one|demo|worst|tall   an object set from src/objects/benchScenes.ts, or a list
  *                             objs=kind,u,v,size,lift,yaw,material;... (normalized like a link)
  *   scene=<link payload>      start from the scene a share link holds (strokes and all); the
  *                             other options still override it
+ *   sample=<id>               start from a gallery sample (src/scene/samples.ts) instead; the other
+ *                             options still override it (#bench&sample=<id>, #final&w=1280&h=720&sample=<id>)
+ *   still=<id>                the live preview shows the page's own scene, then a still of that
+ *                             sample over its own heightmap (w, h; default 512 x 288) is made five
+ *                             times as the app makes it (startStill, then readStill a frame later)
+ *                             and shown with its 256 x 144 reduction; stats: stillMs (median
+ *                             main-thread time of the two calls), stillSyncMs (median of the
+ *                             blocking renderStill), stillWaitMs (time busy first), stillStd (luma
+ *                             spread) and
+ *                             previewUnchanged (the live frame before and after match); with settle,
+ *                             the five are timed once no scene program is compiling in the background
  *   brush=u,v,radius,mode     draw the brush cursor
  *   final                     run a final render (w, h, samples, budget ms; default 640 x 360) and show it
  *   nancheck                  with final: count non-finite values in the accumulation target (nonFinite)
@@ -34,6 +48,7 @@
 import { DEFAULT_SCENE } from '../scene/defaults';
 import { decodeScene } from '../scene/serialize';
 import { normalizeScene } from '../scene/validate';
+import { SAMPLE_SCENES, sampleById } from '../scene/samples';
 import { BENCH_OBJECTS } from '../objects/benchScenes';
 import { MATERIAL_IDS, OBJECT_MATERIAL_IDS, SKY_PRESET_IDS, TERRAIN_PRESET_IDS, type BrushMode, type Scene } from '../scene/types';
 import { buildHeightmap } from '../terrain';
@@ -77,6 +92,17 @@ function atmosphereFrom(o: URLSearchParams, fallback: Scene['sky']['atmosphere']
   return normalizeScene({ sky: { atmosphere: raw } }).sky.atmosphere;
 }
 
+/** The terrain shape from the hash (rough, erosion, terraces, tstr), clamped and snapped like a link. */
+function shapeFrom(o: URLSearchParams, fallback: Scene['terrain']['shape']): Scene['terrain']['shape'] {
+  const raw = {
+    roughness: num(o, 'rough', fallback.roughness),
+    erosion: num(o, 'erosion', fallback.erosion),
+    terraces: num(o, 'terraces', fallback.terraces),
+    terraceStrength: num(o, 'tstr', fallback.terraceStrength),
+  };
+  return normalizeScene({ terrain: { shape: raw } }).terrain.shape;
+}
+
 /** The objects from the hash: a bench set by name, or a list of kind,u,v,size,lift,yaw,material. */
 function objectsFrom(o: URLSearchParams, fallback: Scene['objects']): Scene['objects'] {
   const v = o.get('objs');
@@ -96,13 +122,15 @@ function objectsFrom(o: URLSearchParams, fallback: Scene['objects']): Scene['obj
 
 function sceneFrom(o: URLSearchParams): Scene {
   const linked = o.get('scene');
-  const d = (linked && decodeScene(linked)) || DEFAULT_SCENE;
+  const sample = sampleById(o.get('sample') ?? '');
+  const d = sample?.scene ?? ((linked && decodeScene(linked)) || DEFAULT_SCENE);
   return {
     v: d.v,
     terrain: {
       seed: num(o, 'seed', d.terrain.seed) >>> 0,
       preset: pick(o, 'preset', TERRAIN_PRESET_IDS, d.terrain.preset),
       strokes: o.has('seed') || o.has('preset') ? [] : d.terrain.strokes,
+      shape: shapeFrom(o, d.terrain.shape),
     },
     sky: {
       preset: pick(o, 'sky', SKY_PRESET_IDS, d.sky.preset),
@@ -181,6 +209,8 @@ async function main(): Promise<void> {
     sync();
     stats.objectsReadyMs = Math.round(performance.now() - tw);
   }
+
+  if (o.has('still')) await stillCheck(o, renderer, canvas, gl, stats, hud);
 
   if (o.has('compile')) {
     // Blocking compile + link of all four scene programs, to measure shader compile cost.
@@ -379,6 +409,123 @@ async function main(): Promise<void> {
   await nextFrame();
   sync();
   win.__cairn = { ready: true, stats };
+}
+
+/** The live canvas's pixels as one number, so a frame drawn twice can be compared. */
+function canvasChecksum(gl: WebGL2RenderingContext, canvas: HTMLCanvasElement): number {
+  const px = new Uint8Array(canvas.width * canvas.height * 4);
+  gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  let sum = 0;
+  for (let i = 0; i < px.length; i++) sum = (sum + px[i] * ((i % 251) + 1)) % 2147483647;
+  return sum;
+}
+
+/**
+ * still=<id>: a gallery still of that sample over its own heightmap, while the live preview
+ * shows the page's own scene (sample-gallery spec, task 3.1). The live frame is read before and
+ * after, so a still that leaked into it would show.
+ */
+async function stillCheck(
+  o: URLSearchParams,
+  renderer: CairnRenderer,
+  canvas: HTMLCanvasElement,
+  gl: WebGL2RenderingContext,
+  stats: Record<string, unknown>,
+  hud: HTMLDivElement,
+): Promise<void> {
+  const sample = sampleById(o.get('still') ?? '') ?? SAMPLE_SCENES[0];
+  const w = num(o, 'w', 512);
+  const h = num(o, 'h', 288);
+  const heights = buildHeightmap(sample.scene.terrain, { remember: false });
+  renderer.renderPreview();
+  const before = canvasChecksum(gl, canvas);
+
+  // Busy while the objects preview program compiles in the background (a sample with objects).
+  const tw = performance.now();
+  let first = renderer.renderStill(sample.scene, heights, w, h);
+  while (first.status === 'busy') {
+    if (performance.now() - tw > 60_000) throw new Error('renderStill stayed busy for 60 s');
+    await nextFrame();
+    renderer.compilesPending(); // keeps the background compiles moving, as preview frames do
+    first = renderer.renderStill(sample.scene, heights, w, h);
+  }
+  stats.stillWaitMs = Math.round(performance.now() - tw);
+  if (first.status !== 'ok') throw new Error('renderStill failed');
+  if (o.has('settle')) {
+    // Time the stills on a quiet GPU: no scene program compiling in the background.
+    const ts = performance.now();
+    while (renderer.compilesPending() && performance.now() - ts < 90_000) await nextFrame();
+    stats.settleMs = Math.round(performance.now() - ts);
+  }
+  // The app's path: startStill in one task, readStill in a later one once the GPU is done. The
+  // main-thread cost of a still is the two calls (R5.9); the blocking renderStill is timed too.
+  const times: number[] = [];
+  const syncTimes: number[] = [];
+  let still = first;
+  for (let i = 0; i < 5; i++) {
+    const t0 = performance.now();
+    if (renderer.startStill(sample.scene, heights, w, h) !== 'started') throw new Error('startStill did not start');
+    let main = performance.now() - t0;
+    let frames = 0;
+    for (;;) {
+      await nextFrame();
+      frames++;
+      const t1 = performance.now();
+      const r = renderer.readStill();
+      main += performance.now() - t1;
+      if (r.status === 'pending') {
+        if (frames > 600) throw new Error('readStill stayed pending for 600 frames');
+        continue;
+      }
+      if (r.status !== 'ok') throw new Error(`readStill returned ${r.status}`);
+      still = r;
+      break;
+    }
+    times.push(main);
+    const ts = performance.now();
+    const sync = renderer.renderStill(sample.scene, heights, w, h);
+    syncTimes.push(performance.now() - ts);
+    if (sync.status !== 'ok') throw new Error(`renderStill returned ${sync.status}`);
+    await nextFrame();
+  }
+  times.sort((a, b) => a - b);
+  syncTimes.sort((a, b) => a - b);
+  stats.stillSyncMs = +syncTimes[2].toFixed(2);
+  renderer.renderPreview();
+  const after = canvasChecksum(gl, canvas);
+
+  let sum = 0;
+  let sum2 = 0;
+  const px = still.pixels;
+  const n = px.length / 4;
+  for (let i = 0; i < px.length; i += 4) {
+    const y = 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2];
+    sum += y;
+    sum2 += y * y;
+  }
+  const mean = sum / n;
+  stats.still = { id: sample.id, width: still.width, height: still.height };
+  stats.stillMs = +times[2].toFixed(2);
+  stats.stillMsAll = times.map((t) => +t.toFixed(2));
+  stats.stillStd = +Math.sqrt(Math.max(0, sum2 / n - mean * mean)).toFixed(1);
+  stats.previewUnchanged = before === after;
+
+  // Show the still and its 256 x 144 reduction (as a gallery tile gets it) over the page.
+  const big = document.createElement('canvas');
+  big.width = still.width;
+  big.height = still.height;
+  big.getContext('2d')!.putImageData(new ImageData(new Uint8ClampedArray(still.pixels), still.width, still.height), 0, 0);
+  const small = document.createElement('canvas');
+  small.width = 256;
+  small.height = 144;
+  const sctx = small.getContext('2d')!;
+  sctx.imageSmoothingQuality = 'high';
+  sctx.drawImage(big, 0, 0, 256, 144);
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;left:16px;top:16px;display:flex;gap:16px;align-items:flex-start;padding:12px;background:#1b1c1f;border-radius:10px';
+  wrap.append(big, small);
+  document.body.append(wrap);
+  hud.textContent = `still ${sample.id}: ${stats.stillMs} ms, waited ${stats.stillWaitMs} ms, std ${stats.stillStd}, preview unchanged ${stats.previewUnchanged}`;
 }
 
 /** Overlays every sky, terrain material and object finish swatch, as the UI would show them. */
