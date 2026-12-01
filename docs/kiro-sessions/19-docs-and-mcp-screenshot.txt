@@ -1,0 +1,3 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+Error: these servers failed to start: chrome-devtools: Connection closed (--require-mcp-startup enabled)

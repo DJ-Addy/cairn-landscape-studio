@@ -32,7 +32,7 @@ Submit. Deadline: Dec 4, 2026, 2:00 PM Pacific (4:00 PM Central), no extensions.
    https://dj-addy.github.io/cairn-landscape-studio/. Keep committing with honest dates (no
    backdating); `KIRO_LOG.md` explains the history.
 1. `npm ci && npm test && npm run build` pass from a clean clone, and `npm run e2e` passes on a
-   machine with Chrome or Edge (61 checks on Nov 28; 163 on Nov 29 with the atmosphere, objects, terrain shaping and the sample gallery).
+   machine with Chrome or Edge (163 checks as of Nov 29, covering the atmosphere, objects, terrain shaping and the sample gallery and their verification rounds).
 2. The deploy workflow is green and the Pages URL works in a private window, on desktop Chrome
    and on a phone (open a shared link; it must show the scene).
 3. The 60-second judge path works on the public URL: open, change preset, change sky, Render,

@@ -6,7 +6,7 @@ ray-traced render resolve pass by pass. No install, no login, no server.
 **Live demo:** https://dj-addy.github.io/cairn-landscape-studio/ (tested in desktop Chrome;
 a shared link also opens on a phone).
 
-![The Cairn studio: terrain, sculpt, material and water racks on the left, the live preview of snow-tipped spires rising from calm water in the middle, and the sky dome, view and Render controls on the right](docs/screenshot.png)
+![The Cairn studio: the sample gallery strip with six loaded thumbnails across the top, terrain and sculpt racks on the left with Land/Objects and Brush/Shape switches, the live preview in the middle showing mountain spires reflected in water, and sky dome with Sun/Air switch, view and Render controls on the right](docs/screenshot.png)
 
 The default scene, rendered by Cairn at 1280 x 720 (32 samples per pixel, about 4 s on an
 integrated laptop GPU) and saved with Download PNG:
@@ -227,6 +227,13 @@ pinch to zoom, then Render, Download PNG or Copy link. Editing needs a wider scr
 or a tablet turned sideways. In a narrow or zoomed-in desktop window the full editor stacks
 into one scrolling column.
 
+The Sculpt slab has two pages (Brush and Shape). The Shape page has Roughness (sharpens or
+smooths fine detail), Erosion (carves drainage gullies), and Terraces with Flatten (steps the
+land into benches). Each control's default leaves the terrain unchanged, and picking a preset
+resets them to their defaults. The Sky & Light slab has two pages (Sun and Air). The Air page
+has Clouds and Cloud height for the cloud deck, and Fog and Fog height for low-lying ground
+fog; picking a sky preset suggests values for each.
+
 ## How the renderer works
 
 - **Heightfield ray marcher.** The terrain is a 256 x 256 heightmap in a float texture. For
@@ -314,7 +321,28 @@ works on Cloudflare Pages or any static host without changes.
 ## How Kiro was used
 
 The `.kiro/` directory holds the project's Kiro setup, and `KIRO_LOG.md` records day by day
-how it was used.
+how it was used. `KIRO_TOOLS.md` maps every build step to the Kiro feature that would own it
+and says what actually ran.
+
+**What Kiro did:** Kiro CLI (sessions 1–13, Nov 28, transcripts in `docs/kiro-sessions/`) reviewed
+the steering docs and the existing specs for consistency, ran the property tests, wrote four
+new specs (sample gallery, primitive objects, atmosphere, terrain shaping) in spec mode, fixed
+the steering with a "Where tests live" table, and began revising the atmosphere spec from an
+independent review (session 13 stopped when the monthly usage limit was reached). The
+`spec-readme` hook fired during sessions 8 and 13 and updated the README feature list. When the
+limit lifted on Nov 30, Kiro (sessions 17–20) verified the gallery and terrain-shaping fixes
+against their tests, triaged all 17 verification findings with evidence, and updated this
+README, the architecture doc, the steering and the screenshot. Session 19 tried the Chrome
+DevTools MCP server, which would not start on Node 20.12.1.
+
+**What Claude Code did:** Claude Code (Anthropic's coding agent) wrote the first version of the
+application code, all tests and scripts, and the initial `.kiro` specs, steering, hooks and MCP
+config (Nov 27–28, commits a745b83 and 49e9269). After the Kiro usage limit was reached on Nov
+28, Claude Code also built all four parity features (atmosphere, primitive objects, sample
+gallery, terrain shaping) from the specs Kiro wrote, following the same steering and running
+the same hooks by hand.
+
+The Kiro tools in play for every step:
 
 - **Specs** (`.kiro/specs/`): one spec per feature, ten in all (terrain, sky, materials,
   renderer, export and app-shell for the core loop; atmosphere, objects, sample-gallery and
@@ -336,7 +364,8 @@ how it was used.
   `src/materials/` when a file there is saved.
 - **MCP** (`.kiro/settings/mcp.json`): the Chrome DevTools MCP server, so Kiro can load the
   app, read shader errors from the console, capture render screenshots and check that the app
-  makes no external requests.
+  makes no external requests. Requires Node 20.19.0 or newer to start (`chrome-devtools-mcp@1.14.0`);
+  the app, tests and smoke test work on Node 20.12.1.
 - **Property-based tests**: six properties taken from spec acceptance criteria, each named by
   its id in the test title.
 

@@ -174,19 +174,54 @@ https://dj-addy.github.io/cairn-landscape-studio/ before these sessions.
 
 _Plan: progressive final render, cancel, PNG export._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+No Kiro sessions: the monthly usage limit was still in force. Claude Code built the atmosphere,
+primitive objects, sample gallery and terrain shaping from the specs Kiro wrote; see
+[`KIRO_TOOLS.md`](KIRO_TOOLS.md) for the Kiro tool behind each step.
+
+- **Specced:** nothing in Kiro.
+- **Vibe-coded:** nothing in Kiro.
+- **A prompt that worked:** none in Kiro.
+- **Where Kiro went wrong, and how steering fixed it:** nothing new.
 
 ## Mon Nov 30, 2026
 
 _Plan: sculpt brush, terrain and sky presets, share links._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+Kiro worked again (Kiro CLI 3.7.1, same headless setup, now with `--trust-workspace` so the
+repo's hooks and MCP config load, and `run_command` trusted so it could run the checks).
+
+- **Specced:** no new specs. Kiro kept the task ticks and the status table for the gallery and
+  terrain-shaping findings truthful.
+- **Vibe-coded:** documentation only (session 20).
+- **A prompt that worked:** session 18: "for each finding id … decide whether it is fixed in the
+  current code, citing the file and line or the test that proves it. Fix every finding that is
+  still open … append a section 'Status on Nov 30' … with one line per finding". Kiro checked
+  all 17 findings against the code and tests, found 13 already fixed, and wrote the table with
+  evidence.
+- **Where Kiro went wrong, and how steering fixed it:** session 19 was asked to use the Chrome
+  DevTools MCP server and stopped at startup, because `chrome-devtools-mcp@1.14.0` needs Node
+  20.19 or newer and the machine has Node 20.12.1. Kiro recorded the requirement in
+  `.kiro/steering/tech.md` (session 20), so later sessions know the MCP server's prerequisite.
+
+### Kiro sessions on Nov 30
+
+17. **Check the two major gallery fixes**
+    ([transcript](docs/kiro-sessions/17-fix-selection-and-thumbnails.txt)). Kiro traced the fix
+    for the object selection surviving a sample load (REG-01, G2) and for slow sample thumbnails
+    on a cold profile (G1), found both already in the code with tests that cover them, and ran
+    `npm run typecheck`, `npx vitest run` (324 tests) and `npm run build`. No files changed.
+18. **Triage all 17 findings** ([transcript](docs/kiro-sessions/18-triage-and-fix-minor.txt)).
+    Status table appended to `docs/reviews/feature-verification/gallery-and-shaping.md`: 13
+    fixed earlier (with file, line or test), the main-thread stall N1 investigated and left
+    open, and the three documentation findings deferred to the next session.
+19. **Docs through the MCP server** ([transcript](docs/kiro-sessions/19-docs-and-mcp-screenshot.txt)).
+    Run with `--require-mcp-startup`; the Chrome DevTools MCP server failed to start (Node
+    version), so the session ended before any work.
+20. **Docs and screenshot** ([transcript](docs/kiro-sessions/20-docs-and-screenshot.txt)). Kiro
+    regenerated `docs/screenshot.png` with `scripts/smoke.mjs`, rewrote the README's controls
+    and "How Kiro was used" sections, recorded the MCP server's Node requirement, fixed the
+    stale numbers in `docs/architecture.md` and `.kiro/steering/submission.md`, and ran the
+    README check, typecheck and tests.
 
 ## Tue Dec 1, 2026
 

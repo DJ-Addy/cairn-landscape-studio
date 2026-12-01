@@ -58,6 +58,12 @@ renders with `take_screenshot`, and confirm there are no external requests with
 `list_network_requests`. For a quick pass or fail without a dev server, prefer
 `npm run smoke`.
 
+**Node version requirement:** `chrome-devtools-mcp@1.14.0` requires Node 20.19.0 or newer.
+Node 20.12.1 (the version on the dev machine as of Nov 30) is too old to start the server;
+`npx -y chrome-devtools-mcp@1.14.0` exits immediately with an unsatisfied engine error.
+Upgrade to Node 20.19.0 or newer (or Node 22+) before using the MCP server. The app itself,
+the tests and the smoke test run fine on 20.12.1.
+
 ## Testing conventions
 
 - Test files sit next to the module they test: `src/**/<module>.test.ts`. Vitest runs in the

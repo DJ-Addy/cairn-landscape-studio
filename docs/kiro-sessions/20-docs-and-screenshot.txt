@@ -1,0 +1,203 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+Let me start by reading the relevant files to understand the current state.
+[tool] Read File
+[tool] status: InProgress
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me read the architecture.md, tech.md, structure.md, and submission.md to understand what needs updating:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me run the build to get the current bundle size, check the app-shell design.md, and read the MCP config:
+[tool] Build the production app and capture bundle size
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Good - the build shows `479.24 kB raw / 159.45 kB gzipped`. Now let me take the screenshot for DOC-02:
+[tool] Regenerate the screenshot of the app with gallery strip visible
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+The screenshot looks excellent. It shows the full current interface: the Samples strip at the top with six loaded thumbnails (Squall Peaks, Rust Plateau, Obsidian Shore, Frost Table, Dune Lagoons, Moon Spires), the Land | Objects switch in the Terrain slab header, the Brush | Shape switch in the Sculpt slab header, and the Sun | Air switch in the Sky & Light slab header. The first-visit gallery strip covers some of the preview, which is fine per the brief.
+
+Now let me run the readme-features check and typecheck:
+[tool] Check README feature list is current
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Run TypeScript type check
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+Both pass cleanly. Now let me check the Node version for the MCP note:
+[tool] Check Node version
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Node 20.12.1 confirmed. Now I have everything I need. Let me work through all three fixes:
+
+**DOC-01**: Update README.md's hand-written sections  
+**DOC-02**: The screenshot is already regenerated; update the alt text  
+**DOC-03**: Fix stale numbers/omissions in architecture.md, structure.md, submission.md, and app-shell/design.md; add MCP Node requirement to tech.md and README.md
+
+Let me read the parts I still need:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now I have all the information I need. Let me make all the changes. I'll work through them systematically:
+
+**First: DOC-03 — add MCP Node requirement to tech.md**
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+**DOC-03 — fix stale numbers in submission.md:**
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+**DOC-03 — fix stale numbers in architecture.md's Budgets section:**
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+**DOC-03 — fix the terrain index.ts comment in architecture.md** (TS-V3 finding from the review):
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+**DOC-03 — fix the e2e check count in architecture.md's dev pages section:**
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+That was already correct. Now let me check whether app-shell/design.md needs test count updates. Looking at the design.md, the test counts and unit test file lists look consistent already. Let me check what specific numbers might be stale there:
+[tool] Check for stale test counts in app-shell design
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Run tests and get the actual count
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Failed: Check for stale test counts in app-shell design
+[tool] status: Completed
+26 files, 324 tests — that matches what's already documented. The app-shell/design.md doesn't have stale counts. Let me check if structure.md has stale test counts or other numbers that need updating:
+[tool] Check structure.md for stale numbers
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Good — structure.md's test count is already correct (26 files, 324 tests). Now let me tackle DOC-01, the README hand-written sections. I need to update:
+1. The screenshot alt text (new screenshot shows different interface state)
+2. The Controls table (already has atmosphere, objects, Delete, drag on Objects page, Samples)
+3. "How the renderer works" — check for missing mentions
+4. "How Kiro was used" — accurately reflect what ran in Kiro vs Claude Code
+
+The README's controls table and renderer section already look fairly current based on my read. Let me check for specific gaps:
+[tool] Check README for terrain shaping mentions
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Check how Kiro section accuracy
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Failed: Check how Kiro section accuracy
+[tool] Check the Kiro section of README
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+The README's "How Kiro was used" section describes _what the tools are_ but doesn't say honestly which work Kiro actually ran vs Claude Code. Per the brief, I need to add that distinction clearly. The KIRO_LOG.md clearly states: Kiro specced things in sessions 1-13, Claude Code built everything (the initial codebase and all parity features), and the Kiro CLI usage limit was hit on Nov 28.
+
+Also, the MCP section in the README needs the Node version requirement. Let me also check the screenshot alt text and the renderer section for any gaps:
+
+The current alt text: `"The Cairn studio: terrain, sculpt, material and water racks on the left, the live preview of snow-tipped spires rising from calm water in the middle, and the sky dome, view and Render controls on the right"` — this needs updating as the new screenshot shows the gallery strip, Land|Objects switch, Brush|Shape, Sun|Air, and 6 thumbnails.
+
+Now I'll make all the README changes:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now update the "How the renderer works" share links bullet to mention terrain shape:
+[tool] Find the share links bullet in renderer section
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+The share links bullet already mentions terrain shape. Let me check the full "How the renderer works" section for atmosphere/objects/terrain shaping coverage:
+[tool] Read the renderer section of README
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+The renderer section is already up to date — it mentions clouds and fog, objects (spheres/cubes/cylinders/cones/rings/cairns), terrain shape in the share links bullet. Good.
+
+Now update the "How Kiro was used" section. The current version describes the tools accurately but doesn't say clearly that Kiro's CLI hit its usage limit and that Claude Code built the application. It also doesn't mention the MCP Node version issue. I'll rewrite the section to be truthful:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now I need to also check whether the Controls section of the README mentions the Samples button, terrain shaping Shape page, and the atmosphere Air/Sun pages. Let me check:
+[tool] Read the Controls section of README
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+The Controls section already covers the Samples button, the Objects page drag, Delete/Backspace. It's missing a mention of the Sculpt slab's Shape page (Roughness, Erosion, Terraces) and the Sky & Light Air page (Clouds, Fog). These are significant shipped features that a user would want to know about from the Controls section. I'll add a paragraph after the existing ones:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now run the final checks:
+[tool] Verify README features check and typecheck still pass
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Both pass. Now update the review document's Status on Nov 30 rows for DOC-01, DOC-02, DOC-03:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now update the "Verification commands run on Nov 30" summary line at the bottom of the Status on Nov 30 section to include the current session's work:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now let me do a final check that the readme-features and typecheck still pass cleanly after all edits:
+[tool] Final check: README features list
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Final check: TypeScript typecheck
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] status: Completed
+Both clean. Here's a summary of everything done:
+
+---
+
+**DOC-02 (screenshot):** Regenerated `docs/screenshot.png` with the headless smoke script at 1440×900, settling 6 s. The new image shows the full current interface: the first-visit gallery strip with all six thumbnails loaded (Squall Peaks, Rust Plateau, Obsidian Shore, Frost Table, Dune Lagoons, Moon Spires), the Land | Objects switch in the Terrain slab, Brush | Shape in the Sculpt slab, and Sun | Air in the Sky & Light slab. No console errors. The alt text in README.md was updated to describe what the image now shows.
+
+**DOC-01 (README hand-written sections):**
+- **Alt text** updated for the new screenshot.
+- **Controls section** got a new paragraph covering the Sculpt slab's Shape page (Roughness, Erosion, Terraces/Flatten) and the Sky & Light Air page (Clouds, Cloud height, Fog, Fog height) — both were shipped but unmentioned there.
+- **"How Kiro was used"** rewritten to say plainly what each party did: Kiro CLI ran 13 sessions of spec review, four new specs and steering fixes before hitting its monthly usage limit on Nov 28; Claude Code wrote the initial codebase and all four parity features after that. The MCP bullet now notes the Node 20.19.0 requirement. `KIRO_TOOLS.md` is now cited alongside `KIRO_LOG.md`.
+
+**DOC-03 (stale numbers and omissions):**
+- **`.kiro/steering/tech.md`**: added a "Node version requirement" note under the Browser MCP server section — `chrome-devtools-mcp@1.14.0` requires Node 20.19.0+; Node 20.12.1 (the dev machine) fails with an unsatisfied engine error.
+- **`.kiro/steering/submission.md`**: updated check 1's e2e count from "61 on Nov 28; 163 on Nov 29" to the current "163 as of Nov 29".
+- **`docs/architecture.md`**: confirmed the bundle size (159.45 kB / 479.24 kB raw, measured by `npm run build` in this session) and added it to the Budgets section; fixed the stale terrain `index.ts` comment (had mentioned `erodeField, terraceValue and BuildOptions included` — updated to reflect that those are imported directly from their modules by test files, as the TS-V3 finding established).
+- **`app-shell/design.md`**: no changes needed — counts and descriptions were already current.
+
+**Final results:** `node scripts/readme-features.mjs` → exit 0 (10 specs, up to date). `node scripts/readme-features.mjs --check` → exit 0. `npm run typecheck` → clean. `npm test` → 26 files, 324 tests passed.

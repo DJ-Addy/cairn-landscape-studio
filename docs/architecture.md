@@ -92,8 +92,8 @@ export function randomSeed(): number; // uint32 from Math.random (UI only, never
 export interface TerrainHit { u: number; v: number; texelX: number; texelY: number; position: Vec3 }
 export function pickTerrain(h: Float32Array, origin: Vec3, dir: Vec3): TerrainHit | null;
 
-// index.ts re-exports the public names above (erodeField, terraceValue and BuildOptions included); the
-// __remembered*Key test hooks are imported from heightfield.ts itself
+// index.ts re-exports the public names above (erodeField, terraceValue and the test hooks are
+// imported from their modules directly by test files; the __remembered*Key hooks are from heightfield.ts)
 ```
 
 Live sculpting and replay must agree: a stroke is recorded as the list of dab centres actually
@@ -585,7 +585,8 @@ Measured on the dev machine's AMD Radeon integrated GPU on Nov 28 (how each is c
   rate with Erosion at 0 and 34.8 fps with it.
 - Production bundle: under 400 kB of JS gzipped (measured 131.5 kB on Nov 28; on Nov 29 134.7 kB
   with the atmosphere, 152.4 kB with objects, and 159.45 kB with the sample gallery and
-  terrain shaping after their verification round), no external network requests at runtime
+  terrain shaping after their verification round; confirmed 159.45 kB / 479.24 kB raw on Nov 30),
+  no external network requests at runtime
   (measured: none, also with objects and the gallery's six samples).
 
 ## Originality guardrails

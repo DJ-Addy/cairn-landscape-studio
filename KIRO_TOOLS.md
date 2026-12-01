@@ -177,3 +177,12 @@ Spec: `.kiro/specs/sample-gallery/`. Built by Claude Code in parallel with terra
 | 5.2 Objects showcase | Spec task execution (5.2); steering shaders.md (object SDF conventions, read only) | property-tests-scene on samples.ts | Chrome DevTools MCP: render-test.html#still=frostTable and obsidianShore, take_screenshot, stats.stillWaitMs | Chrome sphere + glass ring on Obsidian Shore, cairn on the Frost Table rim, the objects test; still smokes show the objects (stillWaitMs ~10 s cold); built-app object-thumbnail time recorded (11.1-15.1 s cold) as an open decision for the builder |
 | 6.1 Docs | Spec task execution (6.1); steering structure.md and tech.md themselves edited | spec-readme-on-save (requirements.md save: node scripts/readme-features.mjs) | none | Updated design.md (rewritten sections, Implementation notes, Review response), tasks.md, requirements.md, architecture.md, tech/structure/product steering and the renderer/terrain/app-shell designs; node scripts/readme-features.mjs and --check; final typecheck, CI=true npm test, npm run build, npm run e2e (153/153), npm run smoke |
 | 6.2 Built-app check (not ticked) | Spec task execution (6.2); steering submission.md (#submission, manual) | none | Chrome DevTools MCP: built app, list_network_requests through boot/open/copy link/reopen, take_screenshot of each opened sample | shots/gallery/built-check.mjs on vite preview (six samples opened with screenshots, copy link reopened in a new context, 0 off-origin requests, 0 console errors), first-lit x3, thumbnail timing x3, judge probe x3 each way. Deployed-site and real-phone checks not done (need the builder's push) |
+
+## Back in Kiro (Nov 30)
+
+| Step | Kiro tool | What ran |
+| --- | --- | --- |
+| Verify the gallery's selection and thumbnail fixes against their tests | Spec (`sample-gallery/tasks.md` 7.1, 7.3); `run_command` | Kiro, session 17 |
+| Triage the 17 verification findings with evidence | Spec task review; steering `tech.md` (test map) | Kiro, session 18 |
+| Browser checks through MCP | Chrome DevTools MCP (`.kiro/settings/mcp.json`) | Kiro, session 19: the server did not start (needs Node 20.19+, machine has 20.12.1) |
+| README, architecture, steering, screenshot | Vibe coding; steering `tech.md`, `submission.md`; hook `spec-readme` command | Kiro, session 20 |
