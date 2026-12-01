@@ -43,8 +43,9 @@ Tick a task only when its code is in and its tests or checks pass.
     - _Requirements: 4.6, 5.5_
 
 - [ ] 6. Verification
-  - [ ] 6.1 On the deployed site: render, download, copy link, open it in a private window on desktop: same scene, same render
+  - [x] 6.1 On the deployed site: render, download, copy link, open it in a private window on desktop: same scene, same render
     - _Requirements: 1.2, 2.1, 4.2_
+    - _Done Dec 3 via `npm run deployed-check` against the deployed site (Chrome, two fresh private contexts, 1440 x 900): archipelago + bloodMoon preset applied; render 4093 ms (32 samples, 1280 x 720); PNG downloaded; link copied (212 chars); reopened in a second private context — same scene (preset, sky, strokes all equal); re-render 3813 ms, 1280 x 720; both PNGs pixel-identical (max channel diff 0, 0 differing pixels across 3 686 400 channels); no console errors; no request outside the app's origin._
   - [ ] 6.2 Open the same link on a phone: the scene shows, renders and downloads
     - _Requirements: 4.3_
   - [x] 6.3 Check that creating and opening links makes no requests: a request log of the built app (Playwright, Nov 28) shows nothing outside the page's origin through boot, copy link, reopening the link, render and PNG download; the browser MCP server's `list_network_requests` gives the same check inside Kiro

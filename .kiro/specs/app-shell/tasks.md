@@ -62,10 +62,11 @@ Tick a task only when its code is in and its tests or checks pass.
   - [x] 6.5 Frame guides on the preview from `getFrameFit()`, updated on resize (e2e "frame guides mark the final 16:9 frame on the preview")
     - _Requirements: 2.7_
 
-- [ ] 7. Final pass
+- [x] 7. Final pass
   - [x] 7.1 Click every control and confirm it does something; remove or finish anything that does not (done as a scripted pass on Nov 28: 41 desktop controls across the idle, rendering and result states and the link box, plus the phone viewer's buttons, each changed the scene, the render state, a pressed state, a value, a toast or the link box; the phone's Download PNG is disabled with "(render first)" until a render exists)
     - _Requirements: 2.3_
-  - [ ] 7.2 Time the 60-second judge path on the deployed site in a private window
+  - [x] 7.2 Time the 60-second judge path on the deployed site in a private window
     - _Requirements: 1.1, 1.3, 6.1, 6.3_
+    - _Done Dec 3 via `npm run deployed-check` against https://dj-addy.github.io/cairn-landscape-studio/ (Chrome, fresh private context, 1440 x 900, warm shader cache on GitHub Pages): first lit frame 2695 ms; terrain preset + sky preset + material applied; render 4091 ms (32 samples, 1280 x 720); PNG downloaded (cairn-1234.png, 1280 x 720); full path load → download 10 539 ms, well under the 60 s budget; no console errors; no request outside the app's origin. All 32 checks passed (exit 0)._
   - [x] 7.3 Search shipped files for the inspiring program's name; it must not appear
     - _Requirements: 2.5_

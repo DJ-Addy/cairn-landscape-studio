@@ -1,0 +1,207 @@
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+[sandbox] Sandbox is off; network policy is not enforced by the local sandbox.
+Let me start by reading the relevant files to understand the codebase structure.
+[tool] Read first 100 lines of e2e.mjs for Playwright patterns
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] List spec directories
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read e2e.mjs lines 100-300
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] List app-shell spec files
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+Now let me read more of the e2e.mjs to understand the patterns better, especially around browser launch, context creation, and how tests are structured:
+[tool] Read last 200 lines of e2e.mjs
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Read e2e.mjs lines 300-600
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read package.json
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Read first 80 lines of smoke.mjs
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read e2e-image.mjs header
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read main.tsx to understand __cairn API
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Now I have a good understanding of the codebase. Let me also look at the test IDs used in e2e for the gallery strip, and understand the sample gallery structure:
+[tool] Read samples.ts structure
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Find galleryChecks function in e2e.mjs
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Find test IDs in GalleryStrip
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Now I have enough context. Let me write the deployed-check script:
+[tool] Extract sample IDs from samples.ts
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Check e2e-image.mjs exports
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] List exported functions from e2e-image.mjs
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] Check if deployed site is reachable
+[tool] status: Completed
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Failed: Check if deployed site is reachable
+[tool] Check deployed site HTTP status
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Failed: Check deployed site HTTP status
+[tool] Test deployed site reachability with Node.js
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+The site is live. Now I'll write the script. Let me understand what each task needs precisely:
+
+**App-shell 7.2**: Time the 60-second judge path on the deployed site in a private window — from load to picking a preset, sky preset, material, Render, Download PNG; total under 60 seconds.
+
+**Export 6.1**: On the deployed site: render, download, copy link, open it in a private window on desktop — same scene, same render (compare scenes and re-render the same image).
+
+**Sample-gallery 6.2**: Built-app check — on the Pages site in a private window: the strip appears, a sample opens, Copy link reopens it in a second private window, and the link opens on a phone. Phone part is noted as untickable.
+[tool] Write File
+[tool] status: Pending
+[tool] status: Completed
+Now add it to package.json:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now run the script against the deployed site:
+[tool] Run deployed-check against the live site
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Failed: Run deployed-check against the live site
+[tool] Run deployed-check against the live site
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+All 32 checks pass. Now run typecheck:
+[tool] Run typecheck
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Clean. Now tick the tasks. Let me read the current state of each task file before editing:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Check tasks.md length
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now tick the sample-gallery 6.2 deployed part. The task says to tick it only once both the deployed-site check and the phone check are done. The phone check needs a real phone, so the whole task stays unticked — but I need to record the deployed-side numbers in the notes:
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+[tool] Read File
+[tool] status: InProgress
+[tool] status: Completed
+The task description says to tick 6.2 only once the deployed-site check AND the phone check are done. The phone check requires a real phone, so the task stays unticked. I'll add the deployed-side numbers to the existing note in the task:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now also mark the app-shell group 7 header as `[x]` since 7.1, 7.2 and 7.3 are all done:
+[tool] Replace in File
+[tool] status: Pending
+[tool] status: Completed
+Now run typecheck one final time to confirm nothing changed broke anything:
+[tool] Final typecheck
+[tool] status: InProgress
+[tool] status: InProgress
+[tool] status: Completed
+Clean. Here's a summary of what was done and the numbers recorded.
+
+---
+
+## Results
+
+### Script written: `scripts/deployed-check.mjs`
+
+Three check groups, one fresh private context each, against `https://dj-addy.github.io/cairn-landscape-studio/` by default. Added to `package.json` as `deployed-check`.
+
+**32/32 checks passed** in 28.7 s (exit 0).
+
+---
+
+### app-shell 7.2 — ✅ ticked
+
+Measured numbers on the deployed site, Chrome, 1440 × 900, fresh private context:
+
+| Step | Time from load |
+|---|---|
+| First lit frame | 2 695 ms |
+| Terrain preset (mesa) | 4 926 ms |
+| Sky preset (dusk) | 5 022 ms |
+| Material (sandstone) | 5 130 ms |
+| Render (32 samples, 1280 × 720, 4 091 ms elapsed) | ~9 300 ms |
+| Download PNG (`cairn-1234.png`, 1 280 × 720) | **10 539 ms total** |
+
+Well under the 60-second budget. No console errors. No external requests.
+
+---
+
+### export 6.1 — ✅ ticked
+
+Two fresh private contexts on the deployed site:
+
+- Rendered archipelago + bloodMoon at 1280 × 720 (32 samples, 4 093 ms).
+- Downloaded PNG; copied link (212 chars).
+- Reopened in a second private context — scene fields equal; re-render 1280 × 720 (32 samples, 3 813 ms).
+- Both PNGs **pixel-identical** (max channel diff: 0, differing pixels: 0 out of 3 686 400).
+- No external requests in either context.
+
+---
+
+### sample-gallery 6.2 — ⬜ not ticked (phone check outstanding)
+
+Deployed-site part passed: strip showed on first visit, squallPeaks tile opened with `aria-current`, Copy link produced a 234-char `#scene=` URL, second private window reopened the scene with no strip, no console errors, no external requests.
+
+**The phone check (open the same link on a real phone — scene shows, renders and downloads) requires a physical device and cannot be automated. Task 6.2 stays unticked.**

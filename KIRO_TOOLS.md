@@ -189,3 +189,4 @@ Spec: `.kiro/specs/sample-gallery/`. Built by Claude Code in parallel with terra
 | README, architecture, steering, screenshot | Vibe coding; steering `tech.md`, `submission.md`; hook `spec-readme` command | Kiro, session 20 |
 | terrain-shaping 11.1: terraced and eroded gallery samples | Spec task execution (`terrain-shaping/tasks.md` 11.1); hook `property-tests-scene` would fire on `src/scene/samples.ts` | Kiro, session 21 |
 | Loading placeholder in `index.html`; brush-dab timing test | Vibe coding, steered by `look.md` and `tech.md` (budgets) | Kiro, session 21 |
+| Checks on the deployed site; `scripts/deployed-check.mjs` | Spec task execution (app-shell 7.2, export 6.1, sample-gallery 6.2) | Kiro, session 22 |

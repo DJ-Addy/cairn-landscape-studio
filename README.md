@@ -286,6 +286,7 @@ npm run build      # type-check and build the static site into dist/
 npm run preview    # serve dist/ locally
 npm run smoke      # headless smoke test on the real GPU, screenshot in shots/smoke.png
 npm run e2e        # the whole core flow through the real interface, on the real GPU
+npm run deployed-check  # the judge path and link round trip against the live site (written by Kiro)
 node scripts/readme-features.mjs --check   # is the README feature list in step with the specs?
 ```
 
@@ -342,7 +343,8 @@ sessions 8 and 13, most likely by the `spec-readme` hook (the transcripts do not
 limit lifted on Nov 30, Kiro (sessions 17–21) verified the gallery and terrain-shaping fixes
 against their tests, triaged all 17 verification findings with evidence, updated this README,
 the architecture doc, the steering and the screenshot, and wrote shipped code: two shaped
-gallery samples, the loading placeholder and a brush timing test. Session 19 tried the Chrome
+gallery samples, the loading placeholder and a brush timing test. Session 22 wrote
+`scripts/deployed-check.mjs` and verified the live site with it. Session 19 tried the Chrome
 DevTools MCP server, which would not start on Node 20.12.1.
 
 **What Claude Code did:** Claude Code (Anthropic's coding agent) wrote the first version of the

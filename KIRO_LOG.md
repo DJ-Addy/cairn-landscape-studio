@@ -223,6 +223,13 @@ repo's hooks and MCP config load, and `run_command` trusted so it could run the 
     It ran typecheck, 325 unit tests, the build and all 163 e2e checks. Along the way it found
     that `npm run smoke -- --page "…#final&w=…"` splits on `&` in the shell and switched to
     calling `node scripts/smoke.mjs` directly. Commit fd393b3.
+22. **Checks on the deployed site** ([transcript](docs/kiro-sessions/22-deployed-site-check.txt)).
+    Kiro wrote `scripts/deployed-check.mjs` (`npm run deployed-check`): fresh private Chrome
+    contexts against the live URL. 32 of 32 checks passed: the judge path from load to a
+    downloaded 1280 x 720 PNG in about 10 s, a copied link reopened in a second private window
+    rendering a pixel-identical PNG, a gallery sample opening, no console errors and no requests
+    to other hosts. It ticked app-shell 7.2 and export 6.1 with the numbers and left export 6.2
+    and sample-gallery 6.2 open, since both need a real phone.
 
 ## Tue Dec 1, 2026
 

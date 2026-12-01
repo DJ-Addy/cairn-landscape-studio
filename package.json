@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "node scripts/smoke.mjs",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "deployed-check": "node scripts/deployed-check.mjs"
   },
   "dependencies": {
     "@fontsource/michroma": "^5.3.0",
