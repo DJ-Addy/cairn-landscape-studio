@@ -1,219 +1,127 @@
-# How Kiro was used — Cairn, Kiroween 2026
+# How Kiro was used
 
-This document covers every Kiro feature that shaped the Cairn build, with the repo path a
-judge can open alongside it. Session transcripts are in `docs/kiro-sessions/`. The day-by-day
-record is in `KIRO_LOG.md`.
+Every Kiro session's full output is in `docs/kiro-sessions/`, and the day-by-day record is in
+`KIRO_LOG.md`. `KIRO_TOOLS.md` maps each build step to the Kiro feature that would own it and
+records what actually ran.
 
----
+## Who did what
 
-## The Kiro / Claude Code split
+I planned the project, directed two agents and made the decisions. Claude Code (Anthropic's
+coding agent) wrote most of the application code and tests, and the first `.kiro` specs,
+steering, hooks and MCP config (commits `a745b83` and `49e9269`, Nov 27 and 28).
 
-This needs to be stated plainly, because the split matters for a Kiro hackathon.
+Kiro CLI ran 23 headless sessions: 1 to 16 on Nov 28, 17 to 22 on Nov 30, and 23 on Dec 1.
+Sessions 12, 14 to 16 and 19 stopped on an error before doing any work. Kiro wrote four specs,
+reviewed steering, hooks and the terrain spec, fixed its own blind spot through steering,
+triaged review findings, refreshed the docs, and wrote shipped code (session 21) and a check
+script for the live site (session 22).
 
-Claude Code (Anthropic's coding agent) wrote the first version of the application code, all
-tests and scripts, and the initial `.kiro` specs, steering, hooks and MCP config (commits
-`a745b83` and `49e9269`, Nov 27–28). Kiro CLI then ran 22 sessions across Nov 28 and Nov 30.
-
-Kiro's monthly usage limit was reached on Nov 28 (mid-session 13) and did not lift until Nov
-30 (the monthly reset). During Nov 29, Claude Code built all four parity features (atmosphere,
-primitive objects, sample gallery, terrain shaping) from the specs Kiro had written, and
-revised three of those specs from an independent review — because Kiro's own revision sessions
-were stopped by the limit.
-
-From session 17 onward (Nov 30), Kiro worked again: it verified the gallery and
-terrain-shaping fixes, triaged 17 findings, updated the README, the architecture doc and the
-steering, took a fresh screenshot, wrote two shaped gallery samples and a loading placeholder
-(session 21, commit `fd393b3`), and wrote and ran `scripts/deployed-check.mjs` against the
-live site (session 22, commit `ec280f8`). Sessions 21 and 22 are the only commits where Kiro
-wrote application code that shipped.
-
-The `KIRO_TOOLS.md` file maps every build step — spec, test, script, shader, component — to
-the Kiro feature that would own it and says what actually ran.
-
----
+Kiro's monthly usage limit was reached on Nov 28, during session 13. While it was in force,
+Claude Code revised three of Kiro's specs (commit `86d81ae`) and built all four stretch
+features from them. The limit reset on Nov 30 and Kiro worked again from session 17. It was
+reached again on Dec 1, in session 23, while Kiro was drafting these submission texts; Claude
+Code then fact-checked and corrected the drafts.
 
 ## Spec-driven development
 
-`.kiro/specs/` holds ten specs, one per feature:
+`.kiro/specs/` holds ten specs, each with `requirements.md` (user stories and EARS acceptance
+criteria traced to the PRD), `design.md` and `tasks.md` (tasks that cite requirement numbers
+and are ticked only once a test or a recorded check confirms them).
 
-- Core loop (Claude Code wrote the initial files; Kiro reviewed them in sessions 1–7):
-  `terrain`, `sky`, `materials`, `renderer`, `export`, `app-shell`
-- Stretch goals (Kiro wrote these in spec mode, sessions 8–13):
-  `sample-gallery`, `objects`, `atmosphere`, `terrain-shaping`
+- Core loop, written by Claude Code: `terrain`, `sky`, `materials`, `renderer`, `export`,
+  `app-shell`. Kiro audited the terrain spec against the code (sessions 2 and 7).
+- Stretch features, written by Kiro in spec mode: `sample-gallery` (session 8), `objects`
+  (9), `atmosphere` (10, task plan finished in 13) and `terrain-shaping` (11).
 
-Each spec has three files: `requirements.md` (user stories and EARS acceptance criteria
-traced to PRD "done when" lines), `design.md` (data models, module interfaces, testing
-strategy) and `tasks.md` (an implementation plan whose tasks reference requirement numbers
-and are ticked as work is confirmed).
-
-Session 8 (sample gallery) illustrates the pattern: Kiro read the PRD, the existing specs
-and the scene types, then wrote all three files in one pass. The gallery requirements capture
-six PRD constraints as numbered acceptance criteria; the tasks reference those numbers. The
-transcript is at `docs/kiro-sessions/08-gallery-spec.txt`.
-
-Spec paths: `.kiro/specs/sample-gallery/`, `.kiro/specs/objects/`, `.kiro/specs/atmosphere/`,
-`.kiro/specs/terrain-shaping/`
-
----
+A review by Claude Code agents found 67 issues and 21 cross-spec conflicts in Kiro's four
+specs (`docs/reviews/spec-review/`). Kiro revised the atmosphere spec from it in session 13;
+the limit stopped the other three revisions, so Claude Code made them.
 
 ## Steering
 
-`.kiro/steering/` holds five files:
-
-- `product.md`, `tech.md`, `structure.md`: always included. They carry the product scope, the
-  60-second judge path, the originality rules, the stack, every command, test conventions,
-  performance budgets and folder ownership.
-- `shaders.md`: auto-loaded when working in `src/render/`. It carries the one-shader rule,
-  the CPU-mirror rule and step budgets.
-- `look.md`: auto-loaded for styling and look-development work.
-- `submission.md`: loaded manually before submitting.
-
-Steering files give every session a consistent baseline without repeating it in the prompt,
-and they are the right place to record corrections that persist across sessions. The
-"Where tests live" episode above is the clearest example: a table added to `tech.md` in one
-session fixed a blind spot for all subsequent sessions.
-
----
+`.kiro/steering/` holds six files. `product.md`, `tech.md` and `structure.md` go into every
+session: scope, the 60-second judge path, the originality rules, the stack, commands, budgets,
+test conventions and folder ownership. `shaders.md` loads for files in `src/render/`, `look.md`
+for styling work, and `submission.md` by hand before submitting.
 
 ## Hooks
 
-`.kiro/hooks/` has three hook files:
+`.kiro/hooks/` holds three files with eight hooks, all run when Kiro's agent saves a matching
+file:
 
-- `shader-smoke.json`: fires on `PostFileSave` when a file under `src/render/shaders/`
-  changes. The action is an agent prompt: run the headless smoke test, report the console
-  errors, map each one back to the shader line, and open the screenshot.
-- `spec-readme.json`: fires on `PostFileSave`, `PostFileCreate` and `PostFileDelete` when a
-  `requirements.md` changes. The action is `node scripts/readme-features.mjs`, which
-  regenerates the README feature list from all ten specs.
-- `property-tests.json`: four hooks, one each for `src/terrain/`, `src/scene/`,
-  `src/objects/` and `src/materials/`. Each fires on `PostFileSave` and runs
-  `npx vitest run <folder>`. They guard P1–P4 and P5–P6 on every edit.
+- `shader-smoke.json`: when a shader is saved, run the headless render smoke test and map any
+  console error back to its shader line.
+- `spec-readme.json`: when a `requirements.md` is saved, created or deleted, run
+  `node scripts/readme-features.mjs` to refresh the README feature list.
+- `property-tests.json`: four hooks that run `npx vitest run` on `src/terrain/`, `src/scene/`,
+  `src/objects/` or `src/materials/` when a file there is saved.
 
-In session 8, Kiro saved `sample-gallery/requirements.md` and the README feature list was
-regenerated within about 0.2 seconds. The session could not run commands and the transcript
-shows no README edit, so the `spec-readme` hook is the most likely cause. The transcripts
-do not log hook runs, so this is inferred rather than shown.
-
----
+In session 8 the README feature list was regenerated about 0.2 seconds after Kiro saved
+`sample-gallery/requirements.md`. The session could not run commands and its transcript shows
+no README edit, so the `spec-readme` hook is the most likely cause; transcripts do not log
+hook runs, so this is inferred. Outside Kiro, Claude Code ran the same hook commands by hand.
 
 ## MCP
 
-`.kiro/settings/mcp.json` configures the Chrome DevTools MCP server
-(`chrome-devtools-mcp@1.14.0`). It auto-approves read and navigation tools: `list_pages`,
-`navigate_page`, `take_screenshot`, `list_console_messages`, `list_network_requests` and
-five others. `upload_file` is disabled.
+`.kiro/settings/mcp.json` configures the Chrome DevTools MCP server so Kiro can open the app,
+read shader errors from the console, capture renders and check for outside requests. It
+auto-approves only read and navigation tools. The server has never run:
+`chrome-devtools-mcp@1.14.0` needs Node 20.19.0 or newer and the machine has 20.12.1. Session
+19 stopped at startup, and session 20 recorded the requirement in `tech.md`.
 
-The intended use: start the dev server, navigate to `http://localhost:5173/`, read shader
-errors with `list_console_messages`, capture renders with `take_screenshot`, and confirm no
-external requests with `list_network_requests`.
+## Property-based testing
 
-The MCP server has never run. `chrome-devtools-mcp@1.14.0` requires Node 20.19.0 or newer.
-The dev machine runs Node 20.12.1. Session 19 tried to start it with `--require-mcp-startup`
-and ended at startup. Kiro recorded the version requirement in `tech.md` during session 20
-so the constraint would be visible to later sessions. The app, the unit tests and the smoke
-test work on Node 20.12.1.
+Six properties from the specs' acceptance criteria, each named by its id in the test titles
+and checked with fast-check:
 
----
-
-## Property-based tests
-
-Six properties from the spec acceptance criteria, each identified by id in the test name:
-
-| Id | Property | Spec requirement | Test file |
+| Id | Property | Spec | Test file |
 | --- | --- | --- | --- |
-| P1 | Saving a scene to a link and loading it back gives the same scene | `export`, R2 | `src/scene/serialize.test.ts` |
-| P2 | The same seed, preset and terrain shape always produce the same heightmap | `terrain`, R4 | `src/terrain/generate.test.ts` |
-| P3 | No brush stroke pushes a height outside 0 to 1 | `terrain`, R7 | `src/terrain/brush.test.ts` |
-| P4 | Material blend weights sum to 1 at every height and slope | `materials`, R2 | `src/materials/blend.test.ts` |
-| P5 | A scene's objects survive the link round trip, in order | `objects`, R1 | `src/scene/serialize.test.ts` |
-| P6 | The terrain shape pass is a no-op at neutral and keeps every height in [0, 1] | `terrain-shaping`, R7 | `src/terrain/shape.test.ts`, `src/terrain/generate.test.ts` |
+| P1 | A scene saved to a link and loaded back is the same scene | export | `src/scene/serialize.test.ts` |
+| P2 | The same seed and preset give the same heightmap | terrain | `src/terrain/generate.test.ts` |
+| P3 | No brush stroke pushes a height outside 0 to 1 | terrain | `src/terrain/brush.test.ts` |
+| P4 | Material blend weights sum to 1 at every height and slope | materials | `src/materials/blend.test.ts` |
+| P5 | A scene's objects survive the link round trip, in order | objects | `src/scene/serialize.test.ts` |
+| P6 | The shape pass is a no-op at neutral and keeps heights in 0 to 1 | terrain-shaping | `src/terrain/shape.test.ts`, `src/terrain/generate.test.ts` |
 
-P1 to P4 came from the PRD. P5 and P6 were added when the objects and terrain-shaping specs
-were written. Each test name starts with its id ("P2: same seed and preset give the same
-heightmap") so a failure traces directly to the spec requirement.
-
-In session 3, Kiro was given this prompt and found all four tests: "This project has four
-property-based tests named P1 to P4 … For each one, name the test file, the spec requirement
-in `.kiro/specs` it traces to, and explain in one sentence what property fast-check is
-checking. Then run exactly this command and report the pass/fail counts: `npx vitest run
-src/terrain src/scene src/materials`." Kiro traced each property to the right file and
-requirement, ran the suites, and reported 119 passed and 2 failed — both in Dunes terrain
-generation, which was being changed while Kiro ran. Session 5 reran the same prompt after the
-Dunes change was committed and reported 126 passed, 0 failed.
-
----
+In session 3, Kiro found P1 to P4, traced each to its requirement and ran the suites: 119
+passed and 2 failed, both in the Dunes generator, which was being changed at the time.
+Session 5 reran it after that change was committed: 126 passed, 0 failed.
 
 ## A prompt that worked
 
-Session 18 (Nov 30). The prompt, quoted from `KIRO_LOG.md`:
+Session 18 (Nov 30), quoted from `KIRO_LOG.md`:
 
 > "for each finding id … decide whether it is fixed in the current code, citing the file and
 > line or the test that proves it. Fix every finding that is still open … append a section
 > 'Status on Nov 30' … with one line per finding"
 
 Kiro checked all 17 findings from the gallery and terrain-shaping review against the code and
-tests, found 13 already fixed, and wrote the status table with evidence (file name and line,
-or test name). The table is in `docs/reviews/feature-verification/gallery-and-shaping.md`.
-The session changed no source files — the findings were already fixed by Claude Code and only
-needed verification and documentation.
-
-The prompt worked because it was specific about the output format ("append a section," "one
-line per finding") and gave Kiro a clear decision rule ("decide whether it is fixed… citing
-the file and line").
-
----
+tests, found 13 already fixed and cited the file, line or test for each, investigated the
+main-thread stall (N1) and left it open, and passed the three documentation findings to
+session 20. The table is in `docs/reviews/feature-verification/gallery-and-shaping.md`. The
+prompt worked because it gave a decision rule and demanded evidence for each answer.
 
 ## Where Kiro went wrong, and how steering fixed it
 
-**Session 2: the missing test.** Kiro was asked to map every task in
-`.kiro/specs/terrain/tasks.md` to the code and tests. It reported a gap: "no automated
-test checks that a live sculpt replays to the same heightmap." That test is in
-`src/app/sculptSync.test.ts`. Kiro had searched `src/terrain/` and not looked elsewhere.
-Transcript: `docs/kiro-sessions/02-terrain-spec-vs-code.txt`.
+**Session 2.** Asked to map every task in `.kiro/specs/terrain/tasks.md` to the code, Kiro
+reported: "No full round-trip test: live sculpting → `buildHeightmap` reproduces the same
+map." That test exists in `src/app/sculptSync.test.ts`, outside the `src/terrain/` folder the
+prompt pointed it at.
 
-**Session 6: the fix.** I asked Kiro to add a "Where tests live" table to `tech.md`. It
-read all 18 test files and `scripts/e2e.mjs`, built the table and appended it. No other part
-of the file was touched. Transcript: `docs/kiro-sessions/06-steering-tests-map.txt`.
+**Session 6.** Kiro fixed this in steering: it added a "Where tests live" table to
+`.kiro/steering/tech.md`, mapping all 18 test files and `scripts/e2e.mjs` to their specs.
 
-**Session 7: the fix confirmed.** The session 2 prompt, unchanged. Kiro cited
-`src/app/sculptSync.test.ts` for the replay test and found no unmet must-have. It made one
-new slip: it named `src/app/framing.ts`, which does not exist — `PRESET_VIEWS` is in
-`src/app/presetViews.ts`. A smaller error and a different kind.
-Transcript: `docs/kiro-sessions/07-terrain-audit-after-steering.txt`.
+**Session 7.** The session 2 prompt, unchanged. Kiro cited `src/app/sculptSync.test.ts` and
+found no unmet must-have. It made one new, smaller slip: it named `src/app/framing.ts`, which
+does not exist (`PRESET_VIEWS` is in `src/app/presetViews.ts`).
 
-The pattern: a steering fix applies to every future session that includes the file. A prompt
-rewrite only fixes one session.
-
----
+A fix in steering reaches every later session that loads the file; a reworded prompt fixes one.
 
 ## Vibe coding
 
-Not everything was spec-driven. A few areas went through direct iteration:
-
-- Interface art and swatch styling: the bevelled panels, the glossy sphere swatches, the sky
-  dome control. Iterated with `ui-lab.html` and `render-test.html`, directed by `look.md`.
-- Shader look development: the sun halo, the haze gradient, water reflectivity, cloud softness.
-  Each iteration was a small shader edit followed by a smoke test screenshot.
-- The loading placeholder added in session 21: Kiro read `index.html`, the CSS design tokens
-  and the font stack, then wrote inline CSS with the studio background colour and the wordmark
-  — iterating on the styling directly.
-
----
-
-## Facts to check
-
-| Claim | Source |
-| --- | --- |
-| "commits `a745b83` and `49e9269`, Nov 27–28" | `git log` |
-| "22 sessions" | count of files in `docs/kiro-sessions/` (01 to 22; 23-submission-drafts.txt is the current session) |
-| "four parity features… from the specs Kiro had written" | `KIRO_LOG.md` Nov 29 and "Other tools and pre-existing code" |
-| "17 findings" | `KIRO_LOG.md` Nov 30, session 18 |
-| "session 21, commit `fd393b3`" | `git log` |
-| "session 22, commit `ec280f8`" | `git log` |
-| "Sessions 21 and 22 are the only commits where Kiro wrote application code that shipped" | `KIRO_LOG.md` Nov 28–30; commits with "Kiro:" prefix before those are spec/steering/docs only |
-| "119 passed and 2 failed" in session 3 | `docs/kiro-sessions/03-property-tests.txt`: "2 failed, 119 passed (121 total)" |
-| "126 passed, 0 failed" in session 5 | `KIRO_LOG.md` Nov 28, session 5: "11 files and 126 tests passed, 0 failed" |
-| "0.2 seconds" for the hook to fire in session 8 | `KIRO_LOG.md` Nov 28, session 8: "About 0.2 s after it saved `requirements.md`" |
-| Node version 20.12.1 | `KIRO_LOG.md` Nov 30, session 20: "Node 20.12.1 confirmed"; also session 19 ending at startup |
-| "18 test files" | count from the "Where tests live" table in `.kiro/steering/tech.md` and in `structure.md` |
-| "`src/app/framing.ts`… does not exist" | `KIRO_LOG.md` Nov 28, session 7: "It made one new slip: it named `src/app/framing.ts`, which does not exist" |
+In Kiro, without a spec: session 20 refreshed the README, the architecture doc, the steering
+and the screenshot. Session 21 wrote the loading placeholder in `index.html` (the cairn mark,
+the wordmark and "Loading the studio…" on the studio's dark background, with no network
+requests) in one edit, steered by `look.md`, and checked it with the smoke test. The look
+development of the interface and the shaders was done by Claude Code, steered by the same
+`look.md`.

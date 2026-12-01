@@ -235,10 +235,48 @@ repo's hooks and MCP config load, and `run_command` trusted so it could run the 
 
 _Plan: interface art pass, deploy to the host, feature freeze._
 
-- **Specced:**
-- **Vibe-coded:**
-- **A prompt that worked:**
-- **Where Kiro went wrong, and how steering fixed it:**
+Kiro's monthly usage limit was reached again, during session 23.
+
+- **Specced:** nothing.
+- **Vibe-coded:** the first drafts of the submission texts (session 23), in `docs/submission/`.
+- **A prompt that worked:** nothing new; see session 23 for what went wrong.
+- **Where Kiro went wrong, and how steering fixed it:** session 23's drafts broke rules its
+  prompt stated:
+  - The video voiceover said "The whole project was built with Kiro".
+  - The social posts credited Kiro with the unit tests.
+  - The vibe-coding sections described Claude Code's look development as Kiro's.
+  - The Inspiration line in the blog praised the original program instead of crediting it
+    plainly.
+
+  It also invented details:
+  - a property test finding an Erosion edge case;
+  - the builder's "first instinct";
+  - a `require()` check that could not work;
+  - a terrain preset that is really a gallery sample;
+  - an "Add" button.
+
+  No steering change was made: the session ended on the usage limit. Claude Code
+  fact-checked the drafts against the repo and rewrote them.
+
+### Kiro session on Dec 1
+
+23. **Submission drafts** ([transcript](docs/kiro-sessions/23-submission-drafts.txt)). Kiro
+    wrote seven drafts in `docs/submission/` from the repo's records:
+    - an index;
+    - the Devpost description;
+    - the Kiro write-up;
+    - the disclosure;
+    - a video script under three minutes;
+    - a blog post;
+    - two social posts.
+
+    It was trimming the write-up to length when it stopped with "You've reached your monthly
+    usage limit". Claude Code then fact-checked every claim against the code, the records and
+    the transcripts. Its review agents raised 162 findings across the seven drafts, and 77 of
+    the 79 that were independently re-checked held up. Claude Code rewrote the drafts from them.
+    Kiro's drafts are in commit 07ca039 (restored from Claude Code's reads of them, because
+    the corrections had overwritten them before they were committed); the corrected versions
+    are in the commit after it.
 
 ## Wed Dec 2, 2026
 
@@ -273,7 +311,9 @@ assets that were written outside Kiro or before the hackathon, and by what.
   gallery, terrain shaping) were implemented by Claude Code from the specs Kiro wrote. Claude
   Code also revised the objects, sample-gallery and terrain-shaping specs from the review
   (commit 86d81ae), because Kiro's own revision sessions were stopped by the limit. The limit
-  lifted on Nov 30 (the monthly reset) and Kiro was used again from session 17.
+  lifted on Nov 30 (the monthly reset) and Kiro was used again from session 17. It was reached
+  again on Dec 1, during session 23, and Claude Code fact-checked and rewrote the submission
+  drafts that session had written.
 - Commits whose subject starts with "Kiro:" contain Kiro's session output, committed by Claude
   Code, which is why they also carry a Claude Code co-author line. [`KIRO_TOOLS.md`](KIRO_TOOLS.md)
   maps every step to the Kiro feature that would run it and records what actually ran.

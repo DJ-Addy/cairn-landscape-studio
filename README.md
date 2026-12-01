@@ -345,7 +345,9 @@ against their tests, triaged all 17 verification findings with evidence, updated
 the architecture doc, the steering and the screenshot, and wrote shipped code: two shaped
 gallery samples, the loading placeholder and a brush timing test. Session 22 wrote
 `scripts/deployed-check.mjs` and verified the live site with it. Session 19 tried the Chrome
-DevTools MCP server, which would not start on Node 20.12.1.
+DevTools MCP server, which would not start on Node 20.12.1. Session 23 (Dec 1) drafted the
+submission texts in `docs/submission/` and was stopped when the monthly usage limit was reached
+again; Claude Code fact-checked and corrected those drafts.
 
 **What Claude Code did:** Claude Code (Anthropic's coding agent) wrote the first version of the
 application code, all tests and scripts, and the initial `.kiro` specs, steering, hooks and MCP

@@ -4,7 +4,7 @@ This file maps each piece of Cairn's build to the Kiro feature that drives it, a
 what actually ran. Kiro CLI's monthly usage limit was reached on Nov 28, 2026, and at the time
 it was not expected to lift before the deadline, so Claude Code implemented the parity features
 (atmosphere, primitive objects, sample gallery, terrain shaping) from the specs Kiro wrote. The
-limit lifted on Nov 30 after the monthly reset, and Kiro was used again from session 17 on.
+limit lifted on Nov 30 after the monthly reset, and Kiro was used again from session 17 on. It was reached again on Dec 1, during session 23.
 The rows below record which Kiro tool would run each step inside Kiro, so the work can be
 replayed in Kiro later and so a reader can see how the repo's `.kiro` setup covers it.
 
@@ -190,3 +190,10 @@ Spec: `.kiro/specs/sample-gallery/`. Built by Claude Code in parallel with terra
 | terrain-shaping 11.1: terraced and eroded gallery samples | Spec task execution (`terrain-shaping/tasks.md` 11.1); hook `property-tests-scene` would fire on `src/scene/samples.ts` | Kiro, session 21 |
 | Loading placeholder in `index.html`; brush-dab timing test | Vibe coding, steered by `look.md` and `tech.md` (budgets) | Kiro, session 21 |
 | Checks on the deployed site; `scripts/deployed-check.mjs` | Spec task execution (app-shell 7.2, export 6.1, sample-gallery 6.2) | Kiro, session 22 |
+
+## Submission drafts (Dec 1)
+
+| Step | Kiro tool | What ran |
+| --- | --- | --- |
+| First drafts of the Devpost description, Kiro write-up, disclosure, video script, blog post and social posts in `docs/submission/` | Vibe coding, steered by `product.md` (originality rules) and `submission.md` (the checklist, loaded by hand) | Kiro, session 23, stopped by the monthly usage limit while trimming the write-up |
+| Fact-check every claim in the drafts against the code, the records and the transcripts, then correct them | Steering `submission.md` and `product.md`; MCP calls that would cover it (not run): `navigate_page` and `take_snapshot` to confirm interface labels | Claude Code (Kiro's limit was reached) |
