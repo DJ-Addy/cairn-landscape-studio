@@ -2,6 +2,7 @@ import fc from 'fast-check';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { BRUSH_RADIUS_MAX, HEIGHTMAP_SIZE } from '../scene/constants';
 import { BRUSH_MODES, type BrushMode, type BrushStroke, type DirtyRect } from '../scene/types';
+import { timingLimit } from '../testTiming';
 import { applyDab, applyStroke, dabSpacing, dabWork, strokeWork, unionRect } from './brush';
 import { generateBase } from './generate';
 
@@ -219,5 +220,22 @@ describe('brush', () => {
     expect(unionRect(null, { x0: 0, y0: 0, x1: 0, y1: 0 })).toBeNull();
     expect(unionRect({ x0: 1, y0: 2, x1: 5, y1: 6 }, { x0: 4, y0: 0, x1: 9, y1: 3 })).toEqual({ x0: 1, y0: 0, x1: 9, y1: 6 });
     expect(unionRect({ x0: 1, y0: 2, x1: 5, y1: 6 }, { x0: 7, y0: 7, x1: 7, y1: 9 })).toEqual({ x0: 1, y0: 2, x1: 5, y1: 6 });
+  });
+
+  it('one dab (CPU) stays within the 4 ms budget', () => {
+    // GPU patch upload is measured separately: render-test.html#patch (patchUploadMs, 0.3-0.6 ms).
+    // This test covers only the CPU part: applyDab on the live heightmap Float32Array.
+    // Budget: 4 ms per dab (tech.md "Brush dab and patch upload: well under 4 ms").
+    // Smooth at radius 48 is the worst case: it reads a neighbourhood for every texel in the footprint.
+    const RUNS = 7;
+    const h = base.slice();
+    let best = Infinity;
+    for (let i = 0; i < RUNS; i++) {
+      const t0 = performance.now();
+      applyDab(h, 'smooth', 128, 128, 48, 1);
+      best = Math.min(best, performance.now() - t0);
+    }
+    console.log(`dab (smooth r=48): fastest of ${RUNS} = ${best.toFixed(3)} ms`);
+    expect(best).toBeLessThan(timingLimit(4));
   });
 });

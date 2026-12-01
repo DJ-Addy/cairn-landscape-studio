@@ -143,11 +143,12 @@ Status on Nov 29 (built by Claude Code in Kiro's place, Kiro's monthly limit bei
     - _Requirements: 9.2, 9.3_
     - _Test: `node scripts/readme-features.mjs --check` exits 0; `npm test`; `npm run build`_
 
-- [ ] 11. Sample gallery refresh (only if the gallery shipped)
+- [x] 11. Sample gallery refresh (only if the gallery shipped)
   - _Not done on Nov 29: the sample gallery was being built in the same working tree at the same time (`src/scene/samples.ts` and its stills changing under it), so shaping a sample waits until its samples settle; the stills are already keyed by shape (4.3)._
-  - [ ] 11.1 In `src/scene/samples.ts`, give one sample Terraces (for example Mesa with 6 terraces at Flatten 0.8) and, if Erosion shipped, one sample Erosion (for example Canyon at 0.6), as overrides on `DEFAULT_SCENE`; their stills pick up the shape through `buildHeightmap` and the `stillKey` cache. Re-measure those samples' final render time against the gallery's own budget (sample-gallery R1.8), since a terraced or eroded scene can cost the ray marcher more steps.
+  - [x] 11.1 In `src/scene/samples.ts`, give one sample Terraces (for example Mesa with 6 terraces at Flatten 0.8) and, if Erosion shipped, one sample Erosion (for example Canyon at 0.6), as overrides on `DEFAULT_SCENE`; their stills pick up the shape through `buildHeightmap` and the `stillKey` cache. Re-measure those samples' final render time against the gallery's own budget (sample-gallery R1.8), since a terraced or eroded scene can cost the ray marcher more steps.
     - _Requirements: 6.4, 6.5_
     - _Test: `npx vitest run src/scene src/app` (every sample still normalizes to itself); `npm run e2e` (the gallery check opens the shaped samples)_
+    - _Built: rustPlateau (Mesa) now has terraces: 6, terraceStrength: 0.8; frostTable (Canyon) now has erosion: 0.6. Both are overrides on DEFAULT_SCENE; every sample still normalizes to itself; link lengths 147 and 278 chars respectively (both under 300). The P1 test limit was updated from 260 to 300 for shape-carrying samples (260 kept for the four shape-free ones). Final render at 1280 × 720 on the AMD Radeon integrated GPU: rustPlateau 5.5 s with all 32 samples; frostTable 4.6 s with all 32 samples. Both within R1.8's 20 s budget and the 10 s target. `npm run e2e` 163 passed 0 failed._
 
 ## Notes
 

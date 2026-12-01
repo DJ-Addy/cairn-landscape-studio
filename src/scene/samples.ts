@@ -71,9 +71,9 @@ export const SAMPLE_DEFS: readonly SampleDef[] = [
   {
     id: 'rustPlateau',
     name: 'Rust Plateau',
-    description: 'Banded red buttes cast long dusk shadows across the desert floor.',
+    description: 'Banded red buttes with stepped benches cast long dusk shadows across the desert floor.',
     overrides: {
-      terrain: { seed: 3307, preset: 'mesa' },
+      terrain: { seed: 3307, preset: 'mesa', shape: { roughness: 1, erosion: 0, terraces: 6, terraceStrength: 0.8 } },
       sky: { preset: 'dusk', sun: { azimuth: 285, elevation: 11 }, haze: 0.35 },
       material: { id: 'sandstone' },
       water: { enabled: false, level: 0.12 },
@@ -101,7 +101,7 @@ export const SAMPLE_DEFS: readonly SampleDef[] = [
     name: 'Frost Table',
     description: 'Low sun on a snow-capped table mountain rising sheer from banks of mist, a gold cairn on its rim.',
     overrides: {
-      terrain: { seed: 5512, preset: 'canyon' },
+      terrain: { seed: 5512, preset: 'canyon', shape: { roughness: 1, erosion: 0.6, terraces: 0, terraceStrength: 1 } },
       sky: {
         preset: 'clear',
         sun: { azimuth: 265, elevation: 7 },
